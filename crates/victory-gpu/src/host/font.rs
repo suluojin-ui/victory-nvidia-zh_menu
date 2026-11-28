@@ -64,6 +64,30 @@ pub(super) const fn glyph(c: u8) -> [u8; 7] {
     }
 }
 
+include!("cjk_table.rs");
+
+/// A 16x16 picture for the settings menu's grid: the Chinese table's picture for the characters
+/// it has, the seven-row letters doubled and centred (three dots down, one right) for the rest.
+/// Anything else is the table's own box, so a stray character still shows something.
+pub(super) fn glyph16(c: char) -> [u16; 16] {
+    if let Some(picture) = cjk(c) {
+        return picture;
+    }
+    let rows = glyph(c.to_ascii_uppercase() as u8);
+    let mut out = [0u16; 16];
+    for row in 0..7 {
+        let mut line: u16 = 0;
+        for col in 0..5u16 {
+            if (rows[row] >> (4 - col)) & 1 != 0 {
+                line |= 0b11u16 << (14 - (3 + col * 2));
+            }
+        }
+        out[1 + row * 2] = line;
+        out[1 + row * 2 + 1] = line;
+    }
+    out
+}
+
 /// The bytes of a black and a white pixel of a swap chain's format.
 pub(super) fn colours(format: DXGI_FORMAT) -> Option<[&'static [u8]; 2]> {
     Some(match format {

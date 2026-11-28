@@ -1,5 +1,19 @@
 # VIctory on NVIDIA
 
+> **中文分支 / Chinese fork.** This fork localises the F1 settings menu into Chinese and
+> changes nothing else: the renderer, the emulation and the frame-generation paths are
+> untouched. [docs/localization.zh.md](docs/localization.zh.md) lists the diff against
+> `origin/main`, how the 16x16 Chinese glyphs are generated (`tools/gen_cjk.ps1`) and what to
+> do when merging upstream. 本分支只把 F1 设置菜单汉化，渲染与模拟逻辑未动；改动清单、
+> 字模生成方法与合并上游时的注意事项都在该文档里。
+>
+> **帧数提示 / For more frames:** update to the newest NVIDIA driver before measuring or
+> preloading. Newer drivers compile the same pipelines faster, keep the DLSS-G / Streamline
+> present path healthier, and an old driver can leave frame generation unloaded entirely.
+> Changing the driver invalidates the pipeline cache, so preload once *after* the update
+> (`victory.exe preload <game dir>`). 升级到最新的 NVIDIA 驱动会获得更好的帧数体验；
+> 换驱动会让已预热的 pipeline 缓存失效，所以请先升级驱动、再做一轮预热。
+
 > **Reporting a problem?** Please attach **both** logs from the run that went
 > wrong. Without them we can only guess. Paste `%LOCALAPPDATA%` into the address
 > bar of File Explorer to get there.
