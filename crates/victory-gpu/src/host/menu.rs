@@ -46,6 +46,9 @@ const SELECTION_MARKER: [u8; GLYPH.1 as usize] = [
     0b10000, 0b11000, 0b11110, 0b11111, 0b11110, 0b11000, 0b10000,
 ];
 const COLUMNS: u32 = 60;
+/// A back buffer's height per step of the box's scale (see [`size`]): smaller makes the box
+/// and its letters larger. 450: a 1440p buffer copies the box three times, 25-pixel letters.
+const SCALE_HEIGHT: u32 = 450;
 /// Lines of the box: a title, a help line, a blank, the settings shown, a
 /// blank, what the line picked does (`ABOUT`, else blank), a note and the
 /// repository's link.
@@ -1677,7 +1680,9 @@ impl Menu {
         // Our own copies are not part of a recorded frame (the recorder is in diagnostics builds).
         #[cfg(feature = "diagnostics")]
         let _ours = crate::replay::record::unrecorded();
-        let scale = (height / 540).max(1);
+        // The box's scale: the back buffer's height per [`SCALE_HEIGHT`] pixels (3 at 1440p, so
+        // the letters are 25 pixels tall; the box is 1104x791 there and still fits).
+        let scale = (height / SCALE_HEIGHT).max(1);
         if self.buffers.as_ref().is_none_or(|b| (b.format, b.scale) != (format, scale)) {
             std::mem::forget(self.buffers.take());
             self.buffers = Buffers::new(host, format, scale);
