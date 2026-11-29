@@ -1864,6 +1864,23 @@ mod binds {
 mod tests {
     use super::*;
 
+    /// The host's font paints the box: real letters, read before the bitmap goes (pixels read
+    /// from a deleted bitmap crashed the menu the moment it opened).
+    #[test]
+    fn the_text_layer_paints_the_box() {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+        let lines = vec!["语言 LANGUAGE  中文".to_owned(), "测试 SECOND LINE".to_owned()];
+        let (width, height) = size(1);
+        let colours = super::super::font::colours(DXGI_FORMAT_B8G8R8A8_UNORM).expect("a format the box knows");
+        let pitch = (width * 4) as usize;
+        let out = super::super::gdi_text::paint(&lines, DXGI_FORMAT_B8G8R8A8_UNORM, (width, height), CELL.1, RIM, colours, pitch)
+            .expect("the host's font");
+        assert_eq!(out.len(), pitch * height as usize);
+        // Antialiased: few pixels reach pure white, so any clearly lit one will do.
+        let lit = out.chunks_exact(4).filter(|p| p[2] > 128).count();
+        assert!(lit > 20, "no letters in the box ({lit} lit pixels)");
+    }
+
     /// Every setting says what it does under the list, in lines that fit the box and that the
     /// menu's letters can draw.
     #[test]

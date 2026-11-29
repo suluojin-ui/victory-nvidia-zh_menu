@@ -70,8 +70,11 @@ pub(super) fn paint(
             DeleteDC(dc);
             return None;
         }
-        SelectObject(dc, bitmap);
-        SelectObject(dc, font);
+        // A new DIB section's pixels are not zeroed: the box starts black, the letters white.
+        ptr::write_bytes(bits, 0, width as usize * height as usize * DIB_BYTES);
+        // Put back what the context had before, or the handles below are neither freed nor the DC's.
+        let old_bitmap = SelectObject(dc, bitmap);
+        let old_font = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT.cast_signed());
         SetTextColor(dc, 0x00FF_FFFF);
         for (i, line) in lines.iter().enumerate() {
@@ -84,14 +87,24 @@ pub(super) fn paint(
                 continue;
             }
             let y = i32::try_from(top).ok()? + (i32::try_from(row).ok()? - points) / 2;
-            TextOutW(dc, i32::try_from(left).ok()?, y, wide.as_ptr(), i32::try_from(wide.len()).ok()?);
+            let made = TextOutW(dc, i32::try_from(left).ok()?, y, wide.as_ptr(), i32::try_from(wide.len()).ok()?);
+            if made == 0 {
+                DeleteObject(font);
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return None;
+            }
         }
+        SelectObject(dc, old_font);
+        SelectObject(dc, old_bitmap);
         let dib = std::slice::from_raw_parts(bits.cast::<u8>(), width as usize * height as usize * DIB_BYTES);
+        // The DIB's pixels are the bitmap's: read them before the bitmap goes.
+        let mut out = vec![0u8; pitch * height as usize];
+        let filled = mix.fill(dib, width, height, pitch, colours, &mut out);
         DeleteObject(font);
         DeleteObject(bitmap);
         DeleteDC(dc);
-        let mut out = vec![0u8; pitch * height as usize];
-        mix.fill(dib, width, height, pitch, colours, &mut out)?;
+        filled?;
         Some(out)
     }
 }
