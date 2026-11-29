@@ -94,6 +94,7 @@ pub(super) fn zh(s: &str) -> &str {
         " *LIVE" => " *即时",
 
         // ── 动作 ────────────────────────────────────────────────────
+        "SAVE AND CLOSE GAME" => "保存并关闭游戏",
         "SAVE AND RESTART NOW" => "保存并立即重启",
         "SAVE FOR NEXT START" => "保存到下次启动",
         "PRELOAD SHADERS (RESTARTS THE GAME)" => "预热着色器（会重启游戏）",
@@ -303,6 +304,7 @@ pub(super) fn zh(s: &str) -> &str {
         "THE KEY OR MOUSE BUTTON PRESSED REPLACES THE LINE KEYS." => "按下键或鼠标键，就替换这一行的按键。",
         "ESC CANCELS. LEFT/RIGHT CHANGES THE SENSITIVITY." => "ESC 取消。左/右改灵敏度。",
         "SAVED TO BINDINGS.INI AND USED AT ONCE." => "保存到 bindings.ini 并立即生效。",
+        "SAVES THESE SETTINGS AND CLOSES THE GAME." => "保存这些设置并关闭游戏。",
         "SAVES THESE SETTINGS AND STARTS THE GAME AGAIN WITH THEM." => "保存这些设置，并带着它们重启游戏。",
         "PROGRESS SINCE YOUR LAST GAME SAVE IS LOST." => "上次游戏内存档之后的进度会丢失。",
         "SAVES THESE SETTINGS FOR THE NEXT START. EACH CHANGE IS" => "保存这些设置到下次启动。每次修改其实也",
