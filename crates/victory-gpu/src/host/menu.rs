@@ -947,8 +947,11 @@ impl Buffers {
     fn write(&mut self, lines: &[String], text: bool) {
         let Some(colours) = colours(self.format) else { return };
         let (width, height) = size(self.scale);
+        // The box's grid is the one of `size`'s unscaled cells: every step here is a cell, so
+        // the letters grow with the box (`scale` is the box's copy of the back buffer's height).
+        let (row, left) = (CELL.1 * self.scale, RIM * self.scale);
         let picture = text
-            .then(|| super::gdi_text::paint(lines, self.format, (width, height), CELL.1, RIM, colours, self.pitch as usize))
+            .then(|| super::gdi_text::paint(lines, self.format, (width, height), row, left, colours, self.pitch as usize))
             .flatten()
             .unwrap_or_else(|| painted(lines, self.scale, colours, self.pitch as usize));
         self.turn = (self.turn + 1) % UPLOADS;
@@ -1892,20 +1895,27 @@ mod tests {
     use super::*;
 
     /// The host's font paints the box: real letters, read before the bitmap goes (pixels read
-    /// from a deleted bitmap crashed the menu the moment it opened).
+    /// from a deleted bitmap crashed the menu the moment it opened), and as large as the box's
+    /// cells, so the letters grow with `scale` instead of sitting tiny in a doubled box.
     #[test]
     fn the_text_layer_paints_the_box() {
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
         let lines = vec!["语言 LANGUAGE  中文".to_owned(), "测试 SECOND LINE".to_owned()];
-        let (width, height) = size(1);
         let colours = super::super::font::colours(DXGI_FORMAT_B8G8R8A8_UNORM).expect("a format the box knows");
-        let pitch = (width * 4) as usize;
-        let out = super::super::gdi_text::paint(&lines, DXGI_FORMAT_B8G8R8A8_UNORM, (width, height), CELL.1, RIM, colours, pitch)
-            .expect("the host's font");
-        assert_eq!(out.len(), pitch * height as usize);
-        // Antialiased: few pixels reach pure white, so any clearly lit one will do.
-        let lit = out.chunks_exact(4).filter(|p| p[2] > 128).count();
-        assert!(lit > 20, "no letters in the box ({lit} lit pixels)");
+        let lit = |scale: u32| {
+            let (width, height) = size(scale);
+            let pitch = (width * 4) as usize;
+            let (row, left) = (CELL.1 * scale, RIM * scale);
+            let out = super::super::gdi_text::paint(&lines, DXGI_FORMAT_B8G8R8A8_UNORM, (width, height), row, left, colours, pitch)
+                .expect("the host's font");
+            assert_eq!(out.len(), pitch * height as usize);
+            // Antialiased: few pixels reach pure white, so any clearly lit one will do.
+            out.chunks_exact(4).filter(|p| p[2] > 128).count()
+        };
+        let one = lit(1);
+        assert!(one > 20, "no letters in the box ({one} lit pixels)");
+        let two = lit(2);
+        assert!(two > one * 2, "the letters did not grow with the box ({one} then {two})");
     }
 
     /// Every setting says what it does under the list, in lines that fit the box and that the
