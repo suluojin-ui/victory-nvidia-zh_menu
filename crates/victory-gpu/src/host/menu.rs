@@ -102,7 +102,7 @@ const CONFIRM_IMPORT: &str = "ENTER AGAIN: IMPORT IT AND RESTART THE GAME";
 /// The longest save name shown in the list.
 const IMPORT_NAME: usize = 56;
 
-/// A save's file name as the menu's letters can show it.
+/// A save's file name as the menu's letters can show it (the table has no others).
 fn shown_name(name: &str) -> String {
     name.chars()
         .map(|c| c.to_ascii_uppercase())
@@ -163,6 +163,8 @@ const CONFIRM_PRELOAD: &str = "ENTER AGAIN: SAVE, CLOSE THE GAME AND PRELOAD";
 const REPO: &str = "GITHUB.COM/TRUSTNO1-CODER/VICTORY-NVIDIA";
 const RIM: u32 = 4;
 const UPLOADS: usize = 4;
+/// 菜单的语言：`zh`（默认，中文环境的电脑）或 `en`。见 [`Menu::chinese`]。
+const LANG: &str = "VICTORY_MENU_LANG";
 
 /// A setting: the variable, its name in the menu, the values it takes
 /// (`""`: not set, the build's own default), and whether a change applies at once.
@@ -293,12 +295,19 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_THIN", label: "THIN LISTS", values: ON_UNSET, live: false },
     Item { var: "VICTORY_JOIN_PARTS", label: "JOIN PARTS", values: &[("8", "8"), ("", "1 (OFF)")], live: false },
     Item { var: "VICTORY_ASYNC_SUBMIT", label: "ASYNC SUBMIT (FRAME GEN WITHOUT THIN)", values: UNSET_ON, live: false },
+    // 语言：默认中文（中文环境的电脑），可换成 English。放在最后，不挤动上面的项。
+    Item { var: LANG, label: "LANGUAGE", values: &[("zh", "中文"), ("en", "ENGLISH")], live: false },
 ];
 /// What the highlighted line does, in the three lines under the list (the more particular
 /// notes, such as [`ABOUT_NO_DLSS`], go first). Every setting has one
 /// (`every_line_says_what_it_does`).
 fn about_item(var: &str) -> [&'static str; 3] {
     match var {
+        LANG => [
+            "THE LANGUAGE OF THIS MENU: CHINESE ON A CHINESE PC.",
+            "ENGLISH BRINGS THE WHOLE MENU BACK TO ENGLISH.",
+            "",
+        ],
         "VICTORY_ADVISOR" => [
             "A LINE AT THE TOP SAYS WHAT HOLDS THE FRAME RATE BACK",
             "(THE CARD, THE CPU, SHADERS STILL BEING MADE) AND WHAT",
@@ -580,8 +589,45 @@ impl Then {
     }
 }
 
+/// 中文菜单的每一句：`menu_zh` 查表，查不到原样；英文菜单一律原样。
+fn tr(chinese: bool, s: &str) -> &str {
+    if chinese { super::menu_zh::zh(s) } else { s }
+}
+
+/// A character's columns in the box: the wide ones (Chinese, its punctuation, full width) take
+/// two, the rest one. `{:<27}` counts characters, which leaves a Chinese column short.
+fn wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE6F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F9FF)
+}
+
+/// `s` padded with spaces to `cols` columns of the box (its labels' width).
+fn pad_to(s: &str, cols: usize) -> String {
+    let mut out = String::from(s);
+    let mut width: usize = s.chars().map(|c| if wide(c) { 2 } else { 1 }).sum();
+    while width < cols {
+        out.push(' ');
+        width += 1;
+    }
+    out
+}
+
 fn get(var: &str) -> String {
     std::env::var(var).unwrap_or_default()
+}
+
+/// 设置文件里记着的语言（下次启动沿用），没有就 `None`。
+fn saved_lang() -> Option<String> {
+    let path = settings_file()?;
+    std::fs::read_to_string(path)
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once('=')?;
+            (k.trim() == LANG && !v.trim().is_empty()).then(|| v.trim().to_owned())
+        })
 }
 
 /// Where the menu saves: the file `VICTORY_MENU_FILE` names (`victory play` sets it); else,
@@ -884,9 +930,15 @@ impl Buffers {
         Some(Buffers { format, scale, pitch, uploads, card: card?, turn: 0, fresh: false, used: false })
     }
 
-    fn write(&mut self, lines: &[String]) {
+    /// Paints `lines` into the upload buffer. `text`: the box's lines go through the host's own font
+    /// (`gdi_text`, any Chinese), the frame-rate line in the corner through the dot table.
+    fn write(&mut self, lines: &[String], text: bool) {
         let Some(colours) = colours(self.format) else { return };
-        let picture = painted(lines, self.scale, colours, self.pitch as usize);
+        let (width, height) = size(self.scale);
+        let picture = text
+            .then(|| super::gdi_text::paint(lines, self.format, (width, height), CELL.1, RIM, colours, self.pitch as usize))
+            .flatten()
+            .unwrap_or_else(|| painted(lines, self.scale, colours, self.pitch as usize));
         self.turn = (self.turn + 1) % UPLOADS;
         // SAFETY: a mapped upload buffer of the picture's size, which the card read frames ago.
         unsafe { std::ptr::copy_nonoverlapping(picture.as_ptr(), self.uploads[self.turn].1, picture.len()) };
@@ -925,10 +977,12 @@ impl Menu {
         if std::env::var_os("VICTORY_MENU_OPEN").is_some_and(|v| v == "1") {
             crate::SETTINGS_MENU_OPEN.store(true, Ordering::Relaxed);
         }
-        let values: Vec<String> = ITEMS
+        let mut values: Vec<String> = ITEMS
             .iter()
             .map(|i| {
                 let v = get(i.var);
+                // 语言：环境变量没给，就沿用设置文件里记着的，再没有就中文。
+                let v = if i.var == LANG && v.is_empty() { saved_lang().unwrap_or_else(|| "zh".to_owned()) } else { v };
                 if i.var == "VICTORY_VEHICLE_AUTO_CENTER" && v != "1" {
                     String::new()
                 } else {
@@ -936,11 +990,22 @@ impl Menu {
                 }
             })
             .collect();
+        // 测试跑英文菜单：断言的文案是英文的原文。
+        #[cfg(test)]
+        if let Some(i) = ITEMS.iter().position(|i| i.var == LANG) {
+            values[i] = "en".to_owned();
+        }
         Menu { started: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, buffers: None, failed: false, imports: Vec::new(), import_at: 0, picking: false, binds: None }
     }
 
     fn open() -> bool {
         crate::SETTINGS_MENU_OPEN.load(Ordering::Relaxed)
+    }
+
+    /// 现在是不是中文菜单：`VICTORY_MENU_LANG` 是 `zh` 或没设时才中文；
+    /// 空值（构造出来还没填语言的菜单）按英文算。切了立即重画。
+    fn chinese(&self) -> bool {
+        !matches!(self.value(LANG), "" | "en")
     }
 
     /// The value of the setting `var` as the menu holds it now.
@@ -984,22 +1049,26 @@ impl Menu {
         let total = rows.len();
         let at = rows.iter().position(|r| *r == self.at).unwrap_or(0);
         let first = at.saturating_sub(ROWS / 2).min(total.saturating_sub(ROWS));
+        // 中文菜单：每一句都过一遍词表（`menu_zh`）；英文菜单原样。
+        let chinese = self.chinese();
         let pad_help = "D-PAD/ARROWS PICK OR CHANGE   A/CROSS OR ENTER SELECTS";
         let (title, help) = match crate::settings_pad_mode() {
             crate::SettingsPadMode::StickShortcut => ("SETTINGS       F1/ESC OR L3+R3 OR B/CIRCLE CLOSES", pad_help),
             crate::SettingsPadMode::MenuOnly => ("SETTINGS       F1/ESC OR B/CIRCLE CLOSES", pad_help),
             crate::SettingsPadMode::Off => ("SETTINGS                       F1 OR ESC CLOSES", "UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT"),
         };
+        let (title, help) = (tr(chinese, title), tr(chinese, help));
         let mut out = vec![title.to_owned(), help.to_owned(), String::new()];
         for &row in &rows[first..(first + ROWS).min(total)] {
             let cursor = if row == self.at { '>' } else { ' ' };
             let line = if let Some(item) = ITEMS.get(row) {
                 let value = &self.values[row];
                 let shown = shown_value(item, value);
+                let shown = tr(chinese, &shown);
                 let mark = if *value != self.started[row] { if live(item) { " *LIVE" } else { " *" } } else if live(item) { " LIVE" } else { "" };
-                format!("{cursor} {:<27} < {shown} >{mark}", item.label)
+                format!("{cursor} {} < {shown} >{}", pad_to(tr(chinese, item.label), 27), tr(chinese, mark))
             } else {
-                format!("{cursor} {}", ACTIONS[row - ITEMS.len()])
+                format!("{cursor} {}", tr(chinese, ACTIONS[row - ITEMS.len()]))
             };
             out.push(line.chars().take(COLUMNS as usize).collect());
         }
@@ -1043,15 +1112,16 @@ impl Menu {
         } else {
             ITEMS.get(self.at).map_or([""; 3], |i| about_item(i.var))
         };
-        out.extend(about.iter().map(|l| (*l).to_owned()));
-        out.push(if self.note.is_empty() { "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned() } else { self.note.clone() });
+        out.extend(about.iter().map(|l| tr(chinese, l).to_owned()));
+        out.push(if self.note.is_empty() { tr(chinese, "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE").to_owned() } else { tr(chinese, &self.note).to_owned() });
         out.push(REPO.to_owned());
         out
     }
 
     /// The list KEY BINDINGS opens, in the box's lines.
     fn bind_lines(&self, b: &binds::Binds) -> Vec<String> {
-        let mut out = vec![BINDS_TITLE.to_owned(), BINDS_HELP.to_owned(), String::new()];
+        let chinese = self.chinese();
+        let mut out = vec![tr(chinese, BINDS_TITLE).to_owned(), tr(chinese, BINDS_HELP).to_owned(), String::new()];
         let total = binds::ROWS.len() + 1;
         let first = b.at.saturating_sub(ROWS / 2).min(total.saturating_sub(ROWS));
         for row in first..(first + ROWS).min(total) {
@@ -1059,9 +1129,9 @@ impl Menu {
             let line = match binds::ROWS.get(row) {
                 Some((name, label)) => {
                     let value = b.value(name);
-                    format!("{cursor} {label:<27} {}", if value.is_empty() { "NONE" } else { &value })
+                    format!("{cursor} {} {}", pad_to(tr(chinese, label), 27), if value.is_empty() { tr(chinese, "NONE") } else { &value })
                 }
-                None => format!("{cursor} {BINDS_BACK}"),
+                None => format!("{cursor} {}", tr(chinese, BINDS_BACK)),
             };
             out.push(line.chars().take(COLUMNS as usize).collect());
         }
@@ -1069,18 +1139,20 @@ impl Menu {
             out.push(String::new());
         }
         out.push(String::new());
-        out.extend(ABOUT_BINDS.iter().map(|l| (*l).to_owned()));
-        out.push(if self.note.is_empty() { "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned() } else { self.note.clone() });
+        out.extend(ABOUT_BINDS.iter().map(|l| tr(chinese, l).to_owned()));
+        out.push(if self.note.is_empty() { tr(chinese, "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE").to_owned() } else { tr(chinese, &self.note).to_owned() });
         out.push(REPO.to_owned());
         out
     }
 
     /// While a binding waits for its key: the key or button pressed is written.
     fn hear_binding(&mut self) {
+        let chinese = self.chinese();
         let Some(b) = self.binds.as_mut() else { return };
         let Some(vk) = b.heard() else { return };
         let (name, label) = binds::ROWS[b.at];
         let key = binds::name(vk);
+        let label = if chinese { super::menu_zh::zh(label) } else { label };
         self.note = if b.set(name, &key) { format!("{label}: {}", key.to_ascii_uppercase()) } else { "COULD NOT SAVE BINDINGS.INI".to_owned() };
         self.note = self.note.chars().take(COLUMNS as usize).collect();
         self.changed = true;
@@ -1088,29 +1160,34 @@ impl Menu {
 
     /// The list IMPORT SAVE opens, in the box's lines.
     fn pick_lines(&self) -> Vec<String> {
+        let chinese = self.chinese();
         let (title, help) = if crate::settings_pad_mode() != crate::SettingsPadMode::Off {
             ("IMPORT SAVE                 ESC OR B/CIRCLE GOES BACK", "UP/DOWN PICK   ENTER OR A/CROSS TWICE TO IMPORT")
         } else {
             (PICK_TITLE, PICK_HELP)
         };
-        let mut out = vec![title.to_owned(), help.to_owned(), String::new()];
+        let mut out = vec![tr(chinese, title).to_owned(), tr(chinese, help).to_owned(), String::new()];
         if self.imports.is_empty() {
-            out.push(PICK_NONE.to_owned());
+            out.push(tr(chinese, PICK_NONE).to_owned());
         }
         let rows = ROWS - (out.len() - 3);
         let total = self.imports.len() + 1;
         let first = self.import_at.saturating_sub(rows / 2).min(total.saturating_sub(rows));
         for row in first..(first + rows).min(total) {
             let cursor = if row == self.import_at { '>' } else { ' ' };
-            let name = self.imports.get(row).map_or_else(|| PICK_BACK.to_owned(), |n| shown_name(n));
+            let name = self.imports.get(row).map_or_else(|| tr(chinese, PICK_BACK).to_owned(), |n| shown_name(n));
             out.push(format!("{cursor} {name}").chars().take(COLUMNS as usize).collect());
         }
         while out.len() < 3 + ROWS {
             out.push(String::new());
         }
         out.push(String::new());
-        out.extend(ABOUT_PICK.iter().map(|l| (*l).to_owned()));
-        out.push(if self.note.is_empty() { format!("{} IN SAVES", self.imports.len()) } else { self.note.clone() });
+        out.extend(ABOUT_PICK.iter().map(|l| tr(chinese, l).to_owned()));
+        out.push(if self.note.is_empty() {
+            if chinese { format!("Saves 里共 {} 个存档", self.imports.len()) } else { format!("{} IN SAVES", self.imports.len()) }
+        } else {
+            tr(chinese, &self.note).to_owned()
+        });
         out.push(REPO.to_owned());
         out
     }
@@ -1585,7 +1662,7 @@ impl Menu {
         let Some(buffers) = &mut self.buffers else { return };
         if let Some(lines) = lines {
             self.changed = false;
-            buffers.write(&lines);
+            buffers.write(&lines, line.is_none());
         }
         // The whole box in the middle, or of it the first line's part in the corner.
         let (w, h) = match &line {
