@@ -71,6 +71,12 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
+# The hot code — refresh spans, the write watch, copies, landings — is spread over eight crates and
+# calls across them inside the innermost loops; at the default sixteen codegen units those calls
+# cannot inline. `panic` stays `unwind`: landings, the watch, thin lists and pipeline creation
+# catch panics and carry on (`catch_unwind`), which `abort` would break.
+lto = "fat"
+codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p victory --features diagnostics`),
