@@ -4199,7 +4199,9 @@ mod card_steps;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod indirects;
 mod font;
+mod gdi_text;
 mod menu;
+mod menu_zh;
 mod panel;
 mod place;
 mod send;
