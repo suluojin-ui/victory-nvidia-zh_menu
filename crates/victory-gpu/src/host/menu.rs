@@ -38,6 +38,9 @@ use super::{Host, HostList, transition};
 const GLYPH: (u32, u32) = (5, 7);
 const CELL: (u32, u32) = (6, 9);
 const COLUMNS: u32 = 60;
+/// A back buffer's height per step of the box's scale (see [`size`]): smaller makes the box
+/// and its letters larger. 450: a 1440p buffer copies the box three times, 25-pixel letters.
+const SCALE_HEIGHT: u32 = 450;
 /// Lines of the box: a title, a help line, a blank, the settings shown, a
 /// blank, what the line picked does (`ABOUT`, else blank), a note and the
 /// repository's link.
@@ -508,8 +511,11 @@ impl Buffers {
     fn write(&mut self, lines: &[String], text: bool) {
         let Some(colours) = colours(self.format) else { return };
         let (width, height) = size(self.scale);
+        // The box's grid is the one of `size`'s unscaled cells: every step here is a cell, so
+        // the letters grow with the box (`scale` is the box's copy of the back buffer's height).
+        let (row, left) = (CELL.1 * self.scale, RIM * self.scale);
         let picture = text
-            .then(|| super::gdi_text::paint(lines, self.format, (width, height), CELL.1, RIM, colours, self.pitch as usize))
+            .then(|| super::gdi_text::paint(lines, self.format, (width, height), row, left, colours, self.pitch as usize))
             .flatten()
             .unwrap_or_else(|| painted(lines, self.scale, colours, self.pitch as usize));
         self.turn = (self.turn + 1) % UPLOADS;
@@ -1124,7 +1130,9 @@ impl Menu {
         // Our own copies are not part of a recorded frame (the recorder is in diagnostics builds).
         #[cfg(feature = "diagnostics")]
         let _ours = crate::replay::record::unrecorded();
-        let scale = (height / 540).max(1);
+        // The box's scale: the back buffer's height per [`SCALE_HEIGHT`] pixels (3 at 1440p, so
+        // the letters are 25 pixels tall; the box is 1104x791 there and still fits).
+        let scale = (height / SCALE_HEIGHT).max(1);
         if self.buffers.as_ref().is_none_or(|b| (b.format, b.scale) != (format, scale)) {
             std::mem::forget(self.buffers.take());
             self.buffers = Buffers::new(host, format, scale);
