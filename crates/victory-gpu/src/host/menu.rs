@@ -46,6 +46,9 @@ const SELECTION_MARKER: [u8; GLYPH.1 as usize] = [
     0b10000, 0b11000, 0b11110, 0b11111, 0b11110, 0b11000, 0b10000,
 ];
 const COLUMNS: u32 = 60;
+/// A back buffer's height per step of the box's scale (see [`size`]): smaller makes the box
+/// and its letters larger. 450: a 1440p buffer copies the box three times, 25-pixel letters.
+const SCALE_HEIGHT: u32 = 450;
 /// Lines of the box: a title, a help line, a blank, the settings shown, a
 /// blank, what the line picked does (`ABOUT`, else blank), a note and the
 /// repository's link.
@@ -163,6 +166,8 @@ const CONFIRM_PRELOAD: &str = "ENTER AGAIN: SAVE, CLOSE THE GAME AND PRELOAD";
 const REPO: &str = "GITHUB.COM/TRUSTNO1-CODER/VICTORY-NVIDIA";
 const RIM: u32 = 4;
 const UPLOADS: usize = 4;
+/// 菜单的语言：`zh`（默认，中文环境的电脑）或 `en`。见 [`Menu::chinese`]。
+const LANG: &str = "VICTORY_MENU_LANG";
 
 /// A setting: the variable, its name in the menu, the values it takes
 /// (`""`: not set, the build's own default), and whether a change applies at once.
@@ -293,6 +298,8 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_THIN", label: "THIN LISTS", values: ON_UNSET, live: false },
     Item { var: "VICTORY_JOIN_PARTS", label: "JOIN PARTS", values: &[("8", "8"), ("", "1 (OFF)")], live: false },
     Item { var: "VICTORY_ASYNC_SUBMIT", label: "ASYNC SUBMIT (FRAME GEN WITHOUT THIN)", values: UNSET_ON, live: false },
+    // 语言：默认中文（中文环境的电脑），可换成 English。放在最后，不挤动上面的项。
+    Item { var: LANG, label: "LANGUAGE", values: &[("zh", "中文"), ("en", "ENGLISH")], live: false },
 ];
 /// What the highlighted line does, in the three lines under the list (the more particular
 /// notes, such as [`ABOUT_NO_DLSS`], go first). Every setting has one
@@ -727,13 +734,47 @@ fn index_of(item: &Item, value: &str) -> Option<usize> {
     item.values().iter().position(|(v, _)| *v == value)
 }
 
+/// 中文菜单的每一句：`menu_zh` 查表，查不到原样；英文菜单一律原样。
+fn tr(chinese: bool, s: &str) -> &str {
+    if chinese { super::menu_zh::zh(s) } else { s }
+}
+
+/// A character's columns in the box: the wide ones (Chinese, its punctuation, full width) take
+/// two, the rest one. `{:<27}` counts characters, which leaves a Chinese column short.
+fn wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE6F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F9FF)
+}
+
+/// `s` padded with spaces to `cols` columns of the box (its labels' width).
+fn pad_to(s: &str, cols: usize) -> String {
+    let mut out = String::from(s);
+    let mut width: usize = s.chars().map(|c| if wide(c) { 2 } else { 1 }).sum();
+    while width < cols {
+        out.push(' ');
+        width += 1;
+    }
+    out
+}
+
+/// 设置文件里记着的语言（下次启动沿用），没有就 `None`。
+fn saved_lang() -> Option<String> {
+    let path = settings_file()?;
+    std::fs::read_to_string(path).ok()?.lines().find_map(|line| {
+        let (k, v) = line.split_once('=')?;
+        (k.trim() == LANG && !v.trim().is_empty()).then(|| v.trim().to_owned())
+    })
+}
+
 /// What the menu shows for `value`: its label, an unknown value as itself,
 /// and a value the launcher did not set (a start without play.ps1) as
 /// "NOT SET" rather than a blank.
-fn shown_value(item: &Item, value: &str) -> String {
+fn shown_value(item: &Item, value: &str, chinese: bool) -> String {
     match index_of(item, value) {
-        Some(i) => item.values()[i].1.to_owned(),
-        None if value.is_empty() => "NOT SET".to_owned(),
+        Some(i) => tr(chinese, item.values()[i].1).to_owned(),
+        None if value.is_empty() => tr(chinese, "NOT SET").to_owned(),
         None => value.to_ascii_uppercase(),
     }
 }
@@ -896,9 +937,18 @@ impl Buffers {
         Some(Buffers { format, scale, pitch, uploads, card: card?, turn: 0, fresh: false, used: false })
     }
 
-    fn write(&mut self, lines: &[String]) {
+    /// Paints `lines` into the upload buffer. `text`: the box's lines go through the host's own font
+    /// (`gdi_text`, any Chinese), the frame-rate line in the corner through the dot table.
+    fn write(&mut self, lines: &[String], text: bool) {
         let Some(colours) = colours(self.format) else { return };
-        let picture = painted(lines, self.scale, colours, self.pitch as usize);
+        let (width, height) = size(self.scale);
+        // The box's grid is the one of `size`'s unscaled cells: every step here is a cell, so
+        // the letters grow with the box (`scale` is the box's copy of the back buffer's height).
+        let (row, left) = (CELL.1 * self.scale, RIM * self.scale);
+        let picture = text
+            .then(|| super::gdi_text::paint(lines, self.format, (width, height), row, left, colours, self.pitch as usize))
+            .flatten()
+            .unwrap_or_else(|| painted(lines, self.scale, colours, self.pitch as usize));
         self.turn = (self.turn + 1) % UPLOADS;
         // SAFETY: a mapped upload buffer of the picture's size, which the card read frames ago.
         unsafe { std::ptr::copy_nonoverlapping(picture.as_ptr(), self.uploads[self.turn].1, picture.len()) };
@@ -937,7 +987,7 @@ impl Menu {
         if std::env::var_os("VICTORY_MENU_OPEN").is_some_and(|v| v == "1") {
             crate::SETTINGS_MENU_OPEN.store(true, Ordering::Relaxed);
         }
-        let values: Vec<String> = ITEMS
+        let mut values: Vec<String> = ITEMS
             .iter()
             .map(|i| {
                 let v = get(i.var);
@@ -948,11 +998,28 @@ impl Menu {
                 }
             })
             .collect();
+        // 语言：环境变量没给，就沿用设置文件里记着的，再没有就中文。
+        if let Some(i) = ITEMS.iter().position(|i| i.var == LANG) {
+            if values[i].is_empty() {
+                values[i] = saved_lang().unwrap_or_else(|| "zh".to_owned());
+            }
+        }
+        // 测试跑英文菜单：断言的文案是英文的原文。
+        #[cfg(test)]
+        if let Some(i) = ITEMS.iter().position(|i| i.var == LANG) {
+            values[i] = "en".to_owned();
+        }
         Menu { started: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, buffers: None, failed: false, imports: Vec::new(), import_at: 0, picking: false, binds: None }
     }
 
     fn open() -> bool {
         crate::SETTINGS_MENU_OPEN.load(Ordering::Relaxed)
+    }
+
+    /// 现在是不是中文菜单：`VICTORY_MENU_LANG` 是 `zh` 或没设时才中文；
+    /// 空值（构造出来还没填语言的菜单）按英文算。切了立即重画。
+    fn chinese(&self) -> bool {
+        !matches!(self.value(LANG), "" | "en")
     }
 
     /// The value of the setting `var` as the menu holds it now.
@@ -996,22 +1063,24 @@ impl Menu {
         let total = rows.len();
         let at = rows.iter().position(|r| *r == self.at).unwrap_or(0);
         let first = at.saturating_sub(ROWS / 2).min(total.saturating_sub(ROWS));
+        // 中文菜单：每一句都过一遍词表（`menu_zh`）；英文菜单原样。
+        let chinese = self.chinese();
         let pad_help = "D-PAD/ARROWS PICK OR CHANGE   A/CROSS OR ENTER SELECTS";
         let (title, help) = match crate::settings_pad_mode() {
             crate::SettingsPadMode::StickShortcut => ("SETTINGS       F1/ESC OR L3+R3 OR B/CIRCLE CLOSES", pad_help),
             crate::SettingsPadMode::MenuOnly => ("SETTINGS       F1/ESC OR B/CIRCLE CLOSES", pad_help),
             crate::SettingsPadMode::Off => ("SETTINGS                       F1 OR ESC CLOSES", "UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT"),
         };
-        let mut out = vec![title.to_owned(), help.to_owned(), String::new()];
+        let mut out = vec![tr(chinese, title).to_owned(), tr(chinese, help).to_owned(), String::new()];
         for &row in &rows[first..(first + ROWS).min(total)] {
             let cursor = if row == self.at { '>' } else { ' ' };
             let line = if let Some(item) = ITEMS.get(row) {
                 let value = &self.values[row];
-                let shown = shown_value(item, value);
+                let shown = shown_value(item, value, chinese);
                 let mark = if *value != self.started[row] { if live(item) { " *LIVE" } else { " *" } } else if live(item) { " LIVE" } else { "" };
-                format!("{cursor} {:<27} < {shown} >{mark}", item.label)
+                format!("{cursor} {} < {shown} >{mark}", pad_to(tr(chinese, item.label), 27))
             } else {
-                format!("{cursor} {}", ACTIONS[row - ITEMS.len()])
+                format!("{cursor} {}", tr(chinese, ACTIONS[row - ITEMS.len()]))
             };
             out.push(line.chars().take(COLUMNS as usize).collect());
         }
@@ -1057,8 +1126,8 @@ impl Menu {
         } else {
             ITEMS.get(self.at).map_or([""; 3], |i| about_item(i.var))
         };
-        out.extend(about.iter().map(|l| (*l).to_owned()));
-        out.push(if self.note.is_empty() { "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned() } else { self.note.clone() });
+        out.extend(about.iter().map(|l| tr(chinese, l).to_owned()));
+        out.push(if self.note.is_empty() { tr(chinese, "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE").to_owned() } else { self.note.clone() });
         out.push(REPO.to_owned());
         out
     }
@@ -1597,7 +1666,9 @@ impl Menu {
         // Our own copies are not part of a recorded frame (the recorder is in diagnostics builds).
         #[cfg(feature = "diagnostics")]
         let _ours = crate::replay::record::unrecorded();
-        let scale = (height / 540).max(1);
+        // The box's scale: the back buffer's height per [`SCALE_HEIGHT`] pixels (3 at 1440p, so
+        // the letters are 25 pixels tall; the box is 1104x791 there and still fits).
+        let scale = (height / SCALE_HEIGHT).max(1);
         if self.buffers.as_ref().is_none_or(|b| (b.format, b.scale) != (format, scale)) {
             std::mem::forget(self.buffers.take());
             self.buffers = Buffers::new(host, format, scale);
@@ -1609,10 +1680,12 @@ impl Menu {
             self.changed = true;
         }
         let lines = if self.changed { Some(line.as_ref().map_or_else(|| self.lines(), |l| vec![l.clone()])) } else { None };
+        // 菜单的框用系统字体画（中文都能画）；右上角的帧率行仍用点阵。
+        let text = line.is_none() && self.chinese();
         let Some(buffers) = &mut self.buffers else { return };
         if let Some(lines) = lines {
             self.changed = false;
-            buffers.write(&lines);
+            buffers.write(&lines, text);
         }
         // The whole box in the middle, or of it the first line's part in the corner.
         let (w, h) = match &line {
@@ -1864,7 +1937,7 @@ mod tests {
         let row = ITEMS.iter().position(|i| i.var == "VICTORY_SHADOW_LIFT").unwrap();
         let values: Vec<String> = ITEMS.iter().map(|i| get(i.var)).collect();
         let mut menu = Menu { started: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, imports: Vec::new(), import_at: 0, picking: false, binds: None };
-        assert_eq!(shown_value(&ITEMS[row], ""), "0% (OFF)");
+        assert_eq!(shown_value(&ITEMS[row], "", false), "0% (OFF)");
         assert!(live(&ITEMS[row]));
         for percent in 1..=10 {
             menu.change_and_save(row, 1);
@@ -2220,8 +2293,8 @@ mod tests {
     #[test]
     fn vehicle_auto_center_zero_is_normalized_to_off() {
         let item = ITEMS.iter().find(|i| i.var == "VICTORY_VEHICLE_AUTO_CENTER").expect("in the menu");
-        assert_eq!(shown_value(item, ""), "OFF");
-        assert_eq!(shown_value(item, "1"), "ON");
+        assert_eq!(shown_value(item, "", false), "OFF");
+        assert_eq!(shown_value(item, "1", false), "ON");
         // SAFETY: isolated env var check inside menu unit tests.
         let prev = std::env::var_os("VICTORY_VEHICLE_AUTO_CENTER");
         unsafe { std::env::set_var("VICTORY_VEHICLE_AUTO_CENTER", "0") };
@@ -2229,7 +2302,7 @@ mod tests {
         let idx = ITEMS.iter().position(|i| i.var == "VICTORY_VEHICLE_AUTO_CENTER").unwrap();
         assert_eq!(menu.values[idx], "");
         assert_eq!(menu.started[idx], "");
-        assert_eq!(shown_value(item, &menu.values[idx]), "OFF");
+        assert_eq!(shown_value(item, &menu.values[idx], false), "OFF");
         unsafe {
             match prev {
                 Some(v) => std::env::set_var("VICTORY_VEHICLE_AUTO_CENTER", v),

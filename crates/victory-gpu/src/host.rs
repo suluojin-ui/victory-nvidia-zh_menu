@@ -6312,7 +6312,9 @@ mod lazy;
 #[cfg(test)]
 mod membench;
 pub(crate) mod gaps;
+mod gdi_text;
 mod menu;
+mod menu_zh;
 pub use menu::{settings_pad_capture, settings_pad_key};
 mod panel;
 pub(crate) mod place;
