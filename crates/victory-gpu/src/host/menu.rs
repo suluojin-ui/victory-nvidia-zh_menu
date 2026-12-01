@@ -1127,7 +1127,7 @@ impl Menu {
             ITEMS.get(self.at).map_or([""; 3], |i| about_item(i.var))
         };
         out.extend(about.iter().map(|l| tr(chinese, l).to_owned()));
-        out.push(if self.note.is_empty() { tr(chinese, "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE").to_owned() } else { self.note.clone() });
+        out.push(if self.note.is_empty() { tr(chinese, "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE").to_owned() } else { tr(chinese, &self.note).to_owned() });
         out.push(REPO.to_owned());
         out
     }

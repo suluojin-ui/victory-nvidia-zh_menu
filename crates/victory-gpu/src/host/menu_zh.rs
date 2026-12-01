@@ -313,6 +313,29 @@ pub(super) fn zh(s: &str) -> &str {
         "BACK AT THE NEXT START. YOUR GAME SAVES ARE KEPT." => "游戏存档保留。",
         "CLOSES THIS MENU. CHANGES ARE SAVED AS YOU MAKE THEM." => "关闭本菜单。修改在改的时候就已保存。",
 
+        // ── 存档的导出与导入（上游 2026-11-29 之后新增的提示行） ────────
+        "SAVE FOLDERS NOT KNOWN IN THIS START" => "本次启动不知道存档目录在哪。",
+        "NOTHING TO EXPORT: THE GAME HAS NOT SAVED YET" => "没有可导出的内容：游戏还没存过档。",
+        "EXPORT FAILED: THE GAME FOLDER CANNOT BE WRITTEN" => "导出失败：游戏目录不可写。",
+        "NO SAVE TO IMPORT: PUT ONE IN SAVES FIRST" => "没有可导入的存档：先放一个到 Saves 里。",
+        "IMPORT FAILED: NO SAVE IN THAT ZIP" => "导入失败：那个压缩包里没有存档。",
+        "IMPORT FAILED: THAT ZIP IS DAMAGED OR NOT A SAVE" => "导入失败：压缩包损坏，或者不是存档。",
+        "IMPORTED, BUT THE RESTART FAILED: CLOSE THE GAME NOW" => "已导入，但重启失败：现在请关闭游戏。",
+        "SAVED" => "已保存",
+        "SAVED. ON NOW" => "已保存，现在已开启。",
+        "SAVED, BUT THE RESTART FAILED" => "已保存，但重启失败。",
+        "SAVED. START THE LAUNCHER AGAIN YOURSELF" => "已保存，请自己重新启动一次启动器。",
+        "RESET. PLAY DEFAULTS AT THE NEXT START" => "已重置，下次启动用播放默认值。",
+        "WARMED UP, BUT THE MARK WOULD NOT WRITE: THIS RUN GOES ON" => "预热完成，但标记写不进去：本次继续运行。",
+
+        // ── 未设置与几个取值 ────────────────────────────────────────────
+        "NOT SET" => "未设置",
+        "6X (MOST)" => "6X（最高）",
+        "EVERY FRAME" => "每帧",
+        "EVERY 4 FRAMES" => "每 4 帧",
+        "ENGLISH" => "英文",
+        "GPU" => "显卡",
+
         _ => s,
     }
 }
