@@ -1,56 +1,38 @@
-# foxhound
+# foxhound（中文）
 
-A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer that runs an Xbox Series title
-natively on Windows from files **you** supply. foxhound is tuned for **NVIDIA RTX** GPUs: DLSS Super Resolution and
-DLSS Frame Generation in place of the title's own upscaling, the Series X profile at a native 2560x1440, and fewer
-stalls at scene cuts.
+[VIctory](https://github.com/Marvisak/VIctory) 的一个 fork。VIctory 是一个兼容层，用**你自己**提供的文件在 Windows 上原生运行某款 Xbox Series 游戏。foxhound 针对 **NVIDIA RTX** 显卡调优：用 DLSS 超分和 DLSS 帧生成替换游戏自带的超分，Series X 档以原生 2560x1440 输出，场景切换时的卡顿更少。
 
-> **This repository contains no game files, code or assets.** You need your own legally obtained copy of the
-> title. foxhound is not affiliated with or endorsed by the title's developer or publisher, nor by NVIDIA.
-> See [docs/asset-policy.md](docs/asset-policy.md).
+> **本仓库不含任何游戏文件、代码或素材。** 你需要自己合法获得的游戏副本。foxhound 与游戏开发商、发行商以及 NVIDIA 均无关联，也未获其背书。详见 [docs/asset-policy.md](docs/asset-policy.md)。
 
-## Where it stands
+## 当前状态
 
-Tested on one PC: Windows 11, Ryzen 7 7800X3D, 32 GB RAM, **RTX 4070 SUPER 12 GB**, NVMe SSD; the Xbox Series
-build **v1.0.2.1** of the title, Series X profile, 2560x1440 output, DLSS Quality. Frame times are the layer's
-own count, in the opening scenes unless noted.
+在一台电脑上实测：Windows 11、Ryzen 7 7800X3D、32 GB 内存、**RTX 4070 SUPER 12 GB**、NVMe SSD；游戏为 Xbox Series 版 **v1.0.2.1**，Series X 档，2560x1440 输出，DLSS Quality。帧时间是兼容层自己的计数，除特别说明外均为开场场景。
 
-| | Frame time |
+| | 帧时间 |
 |---|---|
-| Opening, gameplay | 34-37 ms (27-30 fps); our CPU work per frame sets it |
-| Opening, cutscenes | median 36-38 ms, 95th percentile 49-58 ms, no second over 100 ms |
-| Open water (first boat ride) | about 47 ms (21 fps); the GPU sets it there |
-| With `-FrameGen` | every frame the title renders is shown twice (2x presented) |
-| Memory | about 8 GB of VRAM; 32 GB of RAM is enough, 64 GB is more comfortable |
+| 开场游玩 | 34–37 ms（27–30 帧）；由我们每帧的 CPU 工作量决定 |
+| 开场过场 | 中位数 36–38 ms，95 分位 49–58 ms，没有一帧超过 100 ms |
+| 开阔水面（第一次开船） | 约 47 ms（21 帧）；这里由显卡决定 |
+| 开 `-FrameGen` | 游戏渲染的每一帧显示两次（presented 2x） |
+| 内存 | 显存约 8 GB；32 GB 内存够用，64 GB 更舒服 |
 
-What is known to be wrong:
+已知的问题：
 
-- **No ray tracing.** The title traces its indirect light, reflections and lamp shadows in its own compute
-  shaders. They are off (`VICTORY_BVH_BUILDER=1` turns them on: about 3 fps and a broken picture today). An
-  estimate stands in for indirect light and for reflections of opaque surfaces: rooms are lit, but reflections
-  are blurry, and in cutscenes they can still show the sky's bright colour.
-- **Left out:** the heat-haze / in-scattering pass (it smears blocks of pixels, also on water) and the decal
-  heap's defragmentation (5.6 ms of GPU a frame). `VICTORY_LEAVE_OUT` names them.
-- **Hitches:** some single frames of 70-190 ms in cutscenes while the title streams.
-- **Frame rate:** the title runs at 30 fps. `-Fps 60` lets frames start every 1/60 s, but the layer itself costs
-  about 33 ms a frame today, so it stays near 30. 60 fps is the goal.
-- **The first run of every new build stutters** while the driver compiles pipelines (see *Warming up* below).
+- **没有光追。** 游戏在自己的计算着色器里追踪间接光、反射和灯光阴影。这些是关的（`VICTORY_BVH_BUILDER=1` 可以打开：目前约 3 帧，画面也是坏的）。间接光和不透明表面的反射用估算值代替：房间是亮的，但反射是糊的，过场里还可能透出天空的亮色。
+- **省掉的 pass：** 热浪/内散射 pass（它会把像素抹成块，水面上也是）和 decal 堆的碎片整理（每帧 5.6 ms 显卡时间）。`VICTORY_LEAVE_OUT` 里能查到名字。
+- **卡顿：** 过场里游戏流式加载时，偶尔有单帧 70–190 ms。
+- **帧率：** 游戏本身跑 30 帧。`-Fps 60` 允许每 1/60 秒起一帧，但兼容层每帧自身就要约 33 ms，所以仍在 30 附近。60 帧是目标。
+- **每个新构建第一次运行都会卡顿**，因为驱动在编译管线（见下文 *预热*）。
 
-## What you need
+## 环境要求
 
-- Windows 10 or 11 (x64), a CPU with AVX2, 32 GB of RAM or more, an SSD.
-- An NVIDIA GeForce RTX GPU with a recent driver for DLSS (RTX 40 or later for Frame Generation, with
-  hardware-accelerated GPU scheduling on). Any Direct3D 12 GPU with shader model 6.6 and mesh shaders runs the
-  layer without DLSS.
-- **Your own dump** of the title's Xbox Series build v1.0.2.1 (the folder with `game_scarlett_master.exe`).
-  Other builds may start, but the image patches (1440p output, FidelityFX path, frame rate) check every byte
-  they change and leave a differing build alone.
-- [Rust](https://rustup.rs) (the toolchain is pinned in `rust-toolchain.toml`; rustup fetches it), and the
-  **Visual Studio Build Tools** with "Desktop development with C++" (MSVC and a Windows SDK).
-- For DLSS: NVIDIA's **Streamline SDK** (below). You download it yourself; nothing of NVIDIA's is in this
-  repository.
+- Windows 10 或 11（x64）、支持 AVX2 的 CPU、32 GB 以上内存、SSD。
+- 一块 NVIDIA GeForce RTX 显卡和较新的驱动（帧生成需要 RTX 40 及以后，且开启硬件加速 GPU 计划）。任何支持 Shader Model 6.6 和 mesh shader 的 Direct3D 12 显卡都能不带 DLSS 跑这一层。
+- **你自己的**游戏 Xbox Series 版 v1.0.2.1 副本（含 `game_scarlett_master.exe` 的目录）。其他构建也可能启动，但那些映像补丁（1440p 输出、FidelityFX 路径、帧率）会逐字节校验它们改动的位置，遇到不一致的构建就不动。
+- [Rust](https://rustup.rs)（工具链在 `rust-toolchain.toml` 里锁定，rustup 会自动拉取），以及带「使用 C++ 的桌面开发」的 **Visual Studio Build Tools**（MSVC 和 Windows SDK）。
+- DLSS 需要 NVIDIA 的 **Streamline SDK**（见下）。由你自己下载；本仓库里没有任何 NVIDIA 的东西。
 
-## Build
+## 编译
 
 ```powershell
 git clone https://github.com/readmet3xt-lab/foxhound
@@ -58,132 +40,117 @@ cd foxhound
 cargo build --release --locked -p victory
 ```
 
-The diagnostics build (frame timelines, captures, GPU timing) is optional:
-`cargo build --locked --profile diag -p victory --features diagnostics`.
+诊断构建（帧时间线、抓帧、GPU 计时）是可选的：
+`cargo build --locked --profile diag -p victory --features diagnostics`。
 
-## Set up
+## 配置
 
-1. **Point it at your copy.** Copy `victory.example.toml` to `victory.toml` (git-ignored) and set `game_dir` to
-   your dump's folder. Keep your files **outside** this repository; the tools refuse otherwise.
+1. **指向你的副本。** 把 `victory.example.toml` 复制成 `victory.toml`（已 git 忽略），把 `game_dir` 设成你的游戏副本目录。文件务必放在本仓库**之外**，否则工具会拒绝运行。
 
    ```toml
    [paths]
    game_dir = 'D:\Games\MyDump'
    ```
 
-2. **DLSS (optional, recommended on RTX).** Download the Streamline SDK release from
-   <https://github.com/NVIDIA-RTX/Streamline/releases> (tested: `streamline-sdk-v2.14.16.zip`; it comes under
-   NVIDIA's RTX SDK license, which you accept yourself), unpack it **outside** the repository, and point foxhound
-   at its `bin\x64` folder:
+2. **DLSS（可选，RTX 上推荐）。** 从 <https://github.com/NVIDIA-RTX/Streamline/releases> 下载 Streamline SDK 发布包（测过的是 `streamline-sdk-v2.14.16.zip`；它遵循 NVIDIA 的 RTX SDK 许可，由你自己接受），解压到仓库**之外**，然后让 foxhound 指向它的 `bin\x64` 目录：
 
    ```powershell
    [Environment]::SetEnvironmentVariable('VICTORY_STREAMLINE_DIR', 'D:\sdk\streamline-sdk-v2.14.16\bin\x64', 'User')
    ```
 
-   Check it without the title: `target\release\victory.exe upscaler-check --device` (and `--present` for Frame
-   Generation). Details: [docs/dlss.md](docs/dlss.md). Without Streamline the launcher runs without DLSS.
+   可以不启动游戏先验证：`target\release\victory.exe upscaler-check --device`（帧生成加 `--present`）。详情见 [docs/dlss.md](docs/dlss.md)。没有 Streamline 时，启动器就不带 DLSS 运行。
 
-3. **Translate the shaders ahead** (a few minutes, once per new build of foxhound):
+3. **提前翻译着色器**（几分钟，foxhound 每出一个新构建做一次）：
 
    ```powershell
-   $env:VICTORY_HOST_WAVE = '32'   # NVIDIA runs 32-lane waves; leave it out on AMD
+   $env:VICTORY_HOST_WAVE = '32'   # NVIDIA 是 32 lane 的 wave；AMD 上不要设
    target\release\victory.exe shaders
    ```
 
-## Run
+## 运行
 
 ```powershell
 .\scripts\play-foxhound.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
 
-| Option | What |
+| 选项 | 说明 |
 |---|---|
-| *(none)* | Series X profile, 2560x1440, DLSS Quality (if Streamline is set up), all fixes on |
-| `-Dlss off` / `dlaa` / `balanced` / `performance` | the title's own upscaling, or another DLSS mode |
-| `-FrameGen` | DLSS Frame Generation (about +1.4 GB of VRAM) |
-| `-SeriesS` | the Series S profile: 1280x720 inside, faster, softer |
-| `-Res 1080to1440` / `4k` | scene at 1080p upscaled by the title / the stock 3840x2160 output |
-| `-Build diag` | the diagnostics build |
-| `-More @{VICTORY_X='1'}` | add or override any switch |
+| *（无）* | Series X 档、2560x1440、DLSS Quality（若已配好 Streamline）、所有修复开启 |
+| `-Dlss off` / `dlaa` / `balanced` / `performance` | 用游戏自带超分，或换一种 DLSS 模式 |
+| `-FrameGen` | DLSS 帧生成（多用约 1.4 GB 显存） |
+| `-SeriesS` | Series S 档：内部 1280x720，更快更糊 |
+| `-Res 1080to1440` / `4k` | 场景 1080p 由游戏放大 / 原始 3840x2160 输出 |
+| `-Build diag` | 诊断构建 |
+| `-More @{VICTORY_X='1'}` | 追加或覆盖任意开关 |
 
-Full screen: start the game, then run `.\scripts\fullscreen.ps1` in another window (borderless, the size of the
-monitor the game is on).
+全屏：先启动游戏，再在另一个窗口运行 `.\scripts\fullscreen.ps1`（无边框，尺寸为游戏所在显示器的尺寸）。
 
-Logs go to `%LOCALAPPDATA%\victory\logs`, saves to `%LOCALAPPDATA%\victory\data`. Close the game window to quit.
+日志在 `%LOCALAPPDATA%\victory\logs`，存档在 `%LOCALAPPDATA%\victory\data`。关闭游戏窗口即退出。
 
-### Warming up (once per build or driver)
+### 预热（每个构建或每个驱动一次）
 
-The first run of a build compiles pipelines while playing and stutters. Runs write down every pipeline the title
-makes (`VICTORY_PIPELINE_BOOK=1`, set by the launcher); afterwards make them all ahead:
+构建的第一次运行会在游玩过程中编译管线，因而卡顿。运行会把游戏创建的每条管线记下来（`VICTORY_PIPELINE_BOOK=1`，启动器已设）；之后一次性提前建好：
 
 ```powershell
 $env:VICTORY_HOST_WAVE = '32'
 target\release\victory.exe warm
 ```
 
-The NVIDIA driver keeps its compiled pipelines **per program path**: a build run from another folder starts cold.
+NVIDIA 驱动把编译好的管线**按程序路径**缓存：从另一个文件夹跑同一个构建会从冷启动开始。
 
-## Switches worth knowing
+## 值得了解的开关
 
-Every `VICTORY_...` switch is described in a comment where the code reads it. The launcher's full set is in
-`scripts/play-foxhound.ps1`; these are the ones foxhound added or changed:
+每个 `VICTORY_...` 开关在代码读取它的地方都有注释说明。启动器的完整集合在 `scripts/play-foxhound.ps1`；下面是 foxhound 新增或改动过的：
 
-| Switch | Launcher | What |
+| 开关 | 启动器 | 说明 |
 |---|---|---|
-| `VICTORY_DLSS`, `VICTORY_DLSS_MODE` | `quality` | DLSS Super Resolution through the title's FidelityFX dispatch |
-| `VICTORY_FRAMEGEN` | off (`-FrameGen`) | DLSS Frame Generation, with the picture before the HUD tagged |
-| `VICTORY_NATIVE_1440P` | on | Series X renders and outputs 2560x1440 (image patched) |
-| `VICTORY_SOFT_VIEWS` | `copies` | the title's tiled-heap page mappings kept without Windows views: no freezes at scene cuts |
-| `VICTORY_WC_NO_BACK`, `_MIN_KB` | `1`, `1024` | shader writes into big write-combined copies are not copied back |
-| `VICTORY_GPU_RO_SKIP`, `_CHECK` | on (`0` off), off | subtracts GPU-read-only (`PAGE_GRAPHICS_*`) sub-ranges from shader UAV write declarations; `_CHECK=1` keeps full ranges and warns if a GPU compare sees any write in them |
-| `VICTORY_AMBIENT`, `VICTORY_AMBIENT_SPECULAR` | `0.8`, `1` | estimates of indirect light and of reflections (no ray tracing) |
-| `VICTORY_EARLY_DEPTH` | on | pixel programs keep the console's early depth test |
-| `VICTORY_PRELUDE_UPLOADS`, `VICTORY_SHOW_NEW_LATER`, `VICTORY_TABLED_REREAD` | on | texture upload order and slot changes (flicker, device losses) |
-| `VICTORY_SYNC_IN_PLACE`, `VICTORY_SPANS_QUICK`, `VICTORY_HEAP_SYNC_AT_SUBMIT` | on | cheaper descriptor-heap bookkeeping |
-| `VICTORY_PORT_CONSTANTS` | off | the title's constants heap read in place: less CPU, but on a 12 GB card the GPU then waits (slower overall) |
-| `VICTORY_SPARE_SCALE` | off | `--set VICTORY_SPARE_SCALE=1`: below 85% use and without memory pressure, cap empty texture blocks at 1/32 of the DXGI budget in whole 64 MiB blocks, with floors for the ripe target and eight staging blocks (up to 64); `0` keeps the old limit |
-| `VICTORY_FRAME_INTERVAL_MS` | off | experimental: the title's own 30 fps setting patched to a higher rate |
-| `VICTORY_BVH_BUILDER` | off | the title's ray tracing (slow, broken) |
+| `VICTORY_DLSS`、`VICTORY_DLSS_MODE` | `quality` | 通过游戏的 FidelityFX 派发走 DLSS 超分 |
+| `VICTORY_FRAMEGEN` | 关（`-FrameGen`） | DLSS 帧生成，HUD 之前的画面带标记 |
+| `VICTORY_NATIVE_1440P` | 开 | Series X 渲染并输出 2560x1440（映像已打补丁） |
+| `VICTORY_SOFT_VIEWS` | `copies` | 游戏平铺堆的页映射不走 Windows view：场景切换不冻住 |
+| `VICTORY_WC_NO_BACK`、`_MIN_KB` | `1`、`1024` | 写入大的 write-combined 副本的着色器数据不回拷 |
+| `VICTORY_GPU_RO_SKIP`、`_CHECK` | 开（`0` 关）、关 | 从着色器 UAV 写声明里减去 GPU 只读（`PAGE_GRAPHICS_*`）子区间；`_CHECK=1` 保留完整区间，并在 GPU 比较到其中有写入时告警 |
+| `VICTORY_AMBIENT`、`VICTORY_AMBIENT_SPECULAR` | `0.8`、`1` | 间接光与反射的估算值（无光追） |
+| `VICTORY_EARLY_DEPTH` | 开 | 像素程序保留主机的 early depth 测试 |
+| `VICTORY_PRELUDE_UPLOADS`、`VICTORY_SHOW_NEW_LATER`、`VICTORY_TABLED_REREAD` | 开 | 贴图上传顺序与槽位变化（闪烁、设备丢失） |
+| `VICTORY_SYNC_IN_PLACE`、`VICTORY_SPANS_QUICK`、`VICTORY_HEAP_SYNC_AT_SUBMIT` | 开 | 更省的描述符堆记账 |
+| `VICTORY_PORT_CONSTANTS` | 关 | 原地读取游戏的常量堆：省 CPU，但 12 GB 卡上显卡随后会等（整体更慢） |
+| `VICTORY_SPARE_SCALE` | 关 | `--set VICTORY_SPARE_SCALE=1`：占用低于 85 % 且无内存压力时，把空贴图块限制在 DXGI 预算的 1/32，以整 64 MiB 块计，并为成熟 target 和八个 staging 块留底（最多 64）；`0` 保持旧上限 |
+| `VICTORY_FRAME_INTERVAL_MS` | 关 | 实验性：把游戏自带的 30 帧设置改成更高的速率 |
+| `VICTORY_BVH_BUILDER` | 关 | 游戏的光追（慢、画面坏） |
 
-## How it works, and the findings
+## 工作原理与测量结果
 
-- [docs/architecture.md](docs/architecture.md): the layer's parts.
-- [docs/findings.md](docs/findings.md): measurements behind the choices.
-- [docs/dlss.md](docs/dlss.md): DLSS and Frame Generation.
-- [docs/fork-ray-tracing.md](docs/fork-ray-tracing.md): the title's ray tracing and the light estimate.
-- [docs/replay.md](docs/replay.md): recording a frame and replaying it.
-- [docs/asset-policy.md](docs/asset-policy.md): what may and may not be in this repository.
+- [docs/architecture.md](docs/architecture.md)：这一层由哪些部分组成。
+- [docs/findings.md](docs/findings.md)：支撑各项选择的测量数据。
+- [docs/dlss.md](docs/dlss.md)：DLSS 与帧生成。
+- [docs/fork-ray-tracing.md](docs/fork-ray-tracing.md)：游戏的光追与光照估算。
+- [docs/replay.md](docs/replay.md)：录一帧并回放。
+- [docs/asset-policy.md](docs/asset-policy.md)：本仓库可以放什么、不可以放什么。
 
-## Contributing
+## 参与
 
-Issues and pull requests are welcome. Never attach or commit anything from the game: files, dumps, shader dumps
-or extracted data. Describe faults technically. `cargo xtask policy` (also the pre-commit hook in `.githooks/`)
-checks the asset policy.
+欢迎 issue 和 pull request。绝对不要附上或提交游戏里的任何东西：文件、dump、着色器转储或提取的数据。描述故障要技术化。`cargo xtask policy`（也是 `.githooks/` 里的 pre-commit 钩子）会检查素材政策。
 
-## Credits
+## 致谢
 
-A tree of other people's work with more on top; the history is kept, and commits taken from elsewhere name the
-commit and its author.
+这是一棵别人工作的树，上面加了更多；历史都保留着，从别处取来的提交会写明提交和作者。
 
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its contributors: the loader, the runtime
-  services, the Direct3D 12 back end and the shader recompiler.
-- **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)** and the people whose pull requests it carries.
-- **[avatarmanz/VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX)**: the submission line, write
-  guards, relay and much of the speed work this fork starts from.
-- **[codec-d/cool_fox](https://github.com/codec-d/cool_fox)**: the base this fork was taken from.
-- **[DexNom/VIctory](https://github.com/DexNom/VIctory)**: native 1440p output, the FidelityFX path on Series X,
-  ray tracing fixes.
-- **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**: the light estimate, renderer
-  ports (constants heap in place, heap records), texture upload order, the frame rate switch; ported commits name
-  their source.
-- **[FQY55kai/ZJOU-VICTORY](https://github.com/FQY55kai/ZJOU-VICTORY)**, **[myokex/victory-amd](https://github.com/myokex/victory-amd)**
-  (with Spexivus, joroyt and tightfall), Joshua Odom, **Geckomacabre** and **cxy0072019-sketch**.
-- **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the same title behaves under another
-  layer; no code of it is here.
-- NVIDIA Streamline, DLSS and Reflex are NVIDIA's; they are loaded at run time from a folder you supply.
-- Much of this fork's code was written with [Claude Code](https://claude.com/claude-code).
+- **[VIctory](https://github.com/Marvisak/VIctory)**，作者 Marvisak 及贡献者：加载器、运行时服务、Direct3D 12 后端和着色器重编译器。
+- **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)** 以及它的 pull request 所属的各位。
+- **[avatarmanz/VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX)**：提交线、写守卫、中继，以及本 fork 起步时依赖的大量性能工作。
+- **[codec-d/cool_fox](https://github.com/codec-d/cool_fox)**：本 fork 的取基来源。
+- **[DexNom/VIctory](https://github.com/DexNom/VIctory)**：原生 1440p 输出、Series X 上的 FidelityFX 路径、光追修复。
+- **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**：光照估算、渲染器移植（常量堆原地读、堆记录）、贴图上传顺序、帧率开关；移植来的提交都标明了来源。
+- **[FQY55kai/ZJOU-VICTORY](https://github.com/FQY55kai/ZJOU-VICTORY)**、**[myokex/victory-amd](https://github.com/myokex/victory-amd)**（以及 Spexivus、joroyt 和 tightfall）、Joshua Odom、**Geckomacabre** 和 **cxy0072019-sketch**。
+- 读过 **[XCL](https://github.com/ivall/xcl)**（GPL-2.0-only），了解同一款游戏在另一个兼容层下的表现；这里没有它的代码。
+- NVIDIA Streamline、DLSS 和 Reflex 属于 NVIDIA；运行时从你提供的文件夹加载。
+- 本 fork 相当一部分代码是用 [Claude Code](https://claude.com/claude-code) 写的。
 
-## License
+## 许可
 
-GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE); the one file that is not covered is named in
-[docs/asset-policy.md](docs/asset-policy.md).
+GPL-3.0-or-later，与 VIctory 一致。见 [LICENSE](../LICENSE)；唯一不在覆盖范围内的文件在 [docs/asset-policy.md](docs/asset-policy.md) 中命名。
+
+---
+
+**QQ 交流群：913918345**
