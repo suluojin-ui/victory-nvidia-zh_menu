@@ -1,268 +1,171 @@
-> This is the README of fxceless/victory-fork as this fork had it, kept for its
-> description of upstream, the commands and the debugging switches. What it says of
-> speed and state is of that fork and another PC; this fork: [README](../README.md).
+> 这是 fxceless/victory-fork 在本分支接手时的 README，保留下来是因为它描述了上游、命令和调试开关。其中关于速度与状态的描述属于那个 fork 和另一台电脑；本分支的情况见 [README](../README.md)。
 
-# VIctory fork (work in progress)
+# VIctory fork（开发中）
 
-A work-in-progress fork of [VIctory](https://github.com/Marvisak/VIctory), a
-compatibility layer that runs an Xbox Series title natively on Windows from
-files the user supplies. This fork follows upstream
-`main` and adds fixes aimed at one goal: getting the game's world to render
-correctly and playably on one particular PC.
+[VIctory](https://github.com/Marvisak/VIctory) 的一个开发中的 fork。VIctory 是一个兼容层，用用户自己提供的文件在 Windows 上原生运行某款 Xbox Series 游戏。本 fork 跟随上游 `main`，并加上一批修复，目标只有一个：让游戏的世界在某台特定电脑上正确、可玩地渲染出来。
 
-**This repository contains no game files, code or assets.** You need your own
-copy of the game. It is not affiliated with or endorsed by the game's
-developer or publisher.
+**本仓库不含任何游戏文件、代码或素材。** 你需要自己的游戏副本。它与游戏的开发商、发行商均无关联，也未获其背书。
 
-## Credits
+## 致谢
 
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
-  contributors is the base of everything here: the loader, the runtime
-  services, the Direct3D 12 back end and the shader recompiler. Licensed
-  GPL-3.0-or-later; so is this fork. Upstream's history is kept intact below
-  the single commit that carries this fork's changes.
-- **[XCL](https://github.com/ivall/xcl)** by ivall and its contributors
-  (GPL-2.0-only) was used as a reference for how the same title behaves under
-  another layer. Fixes inspired by it were written anew in VIctory's code.
-- The guard over every view of a memory page is code by **myokex**
-  ([victory-amd](https://github.com/myokex/victory-amd), commit `c6dc4d8`), which
-  adapts pull request #115 here by Spexivus, its correction by joroyt and a part of
-  VIctory #1122 by tightfall. The read-beside fix for kernel reads into title
-  memory is by **Joshua Odom** (commit `10ea38e` of the same fork family). Both
-  are carried here unchanged apart from one merge conflict.
-- This fork's changes were developed with [Claude Code](https://claude.com/claude-code).
+- **[VIctory](https://github.com/Marvisak/VIctory)**，作者 Marvisak 及贡献者，是这里一切的基础：加载器、运行时服务、Direct3D 12 后端和着色器重编译器。许可 GPL-3.0-or-later；本 fork 亦然。上游历史在承载本 fork 改动的那个提交之下完整保留。
+- **[XCL](https://github.com/ivall/xcl)**，作者 ivall 及贡献者（GPL-2.0-only），被用作参考，了解同一款游戏在另一个兼容层下的表现。受其启发的修复都用 VIctory 的代码重新写过。
+- 对某一内存页所有视图的守卫代码出自 **myokex**（[victory-amd](https://github.com/myokex/victory-amd)，提交 `c6dc4d8`），它改编了本仓库 Spexivus 的 pull request #115、joroyt 的修正，以及 tightfall 的 VIctory #1122 的一部分。针对内核读入游戏内存的「旁读」修复出自 **Joshua Odom**（同一 fork 家族的提交 `10ea38e`）。两者在此原样保留，只解决了一处合并冲突。
+- 本 fork 的改动用 [Claude Code](https://claude.com/claude-code) 开发。
 
-## Status of this fork (2026-11-25)
+## 本 fork 的状态（2026-11-25）
 
-**Not playable yet: 2.5 to 4 frames per second, and shadowed areas are black.**
-Tested on one machine: Windows 11, Intel i7-14700KF, NVIDIA RTX 4070 12 GB,
-32 GB RAM. The Series X profile is used throughout.
+**还不能玩：每秒 2.5 到 4 帧，阴影里全是黑的。**
+在一台机器上测过：Windows 11、Intel i7-14700KF、NVIDIA RTX 4070 12 GB、32 GB 内存。全程使用 Series X 档。
 
-| Stage | State in this fork |
+| 阶段 | 本 fork 的状态 |
 |-------|--------------------|
-| Boot, menus, start screen | works, 30 fps (as upstream) |
-| Opening cutscene | plays from start to finish, in order, lit: title cards, credits cards, night and dusk shots |
-| Saves | the game autosaves a checkpoint and loads it again |
-| First gameplay scene (the prologue) | renders: characters, textures, sky, sunlit exterior; HUD, pause menu and pad input work |
-| Light in shadow | missing: the game's ray-traced bounce light and ray-traced lamp and sun shadows do not run yet, so anything the sun does not hit directly is black |
-| Frame rate in the world | 2-4 fps: 420-450 ms per frame by default, 240-350 ms with the newer switches (`VICTORY_RELAY=2`, or `VICTORY_LATE_WAIT=3 VICTORY_WIDE_BACK=1 VICTORY_CARD_BUFFERS_MIN_MB=1 VICTORY_CARD_BUFFERS_MB=1024`); it started at 3-6 seconds per frame |
-| Stability | no driver hang or device loss in normal runs (a hang introduced by the wave64 update was found and fixed: its barrier form for 64-lane programs is now off unless `VICTORY_WAVE_WIDE=1`) |
+| 启动、菜单、开始画面 | 正常，30 帧（与上游一致） |
+| 开场过场 | 从头到尾按顺序播放，有光照：标题卡、制作人卡、夜晚与黄昏镜头 |
+| 存档 | 游戏自动存一个检查点并再次载入 |
+| 第一个游玩场景（序章） | 能渲染：角色、贴图、天空、阳光下的外景；HUD、暂停菜单和手柄输入可用 |
+| 阴影中的光照 | 缺失：游戏的光追反弹光、灯光与太阳的光追阴影还没跑起来，所以阳光没直接照到的地方是黑的 |
+| 世界里的帧率 | 2–4 帧：默认每帧 420–450 ms，用较新的开关后 240–350 ms（`VICTORY_RELAY=2`，或 `VICTORY_LATE_WAIT=3 VICTORY_WIDE_BACK=1 VICTORY_CARD_BUFFERS_MIN_MB=1 VICTORY_CARD_BUFFERS_MB=1024`）；最初是每帧 3–6 秒 |
+| 稳定性 | 正常运行中没有驱动挂死或设备丢失（wave64 更新引入的一次挂死已找到并修掉：它给 64 lane 程序用的屏障形式现在默认关闭，除非 `VICTORY_WAVE_WIDE=1`） |
 
-### Newest (2026-11-25, later the same day)
+### 最新（2026-11-25，当天更晚）
 
-**Update, the same night: the first room now renders right on the test
-machine** (walls, textures, people, lamps), at 190 to 450 ms a frame (2 to 5
-frames a second): the picture work has caught up, the frame rate has not.
-What did it, on top of the list below:
-- Descriptor records the title copies into its heap as plain bytes are
-  mirrored before every submission (pull request #305 by Flyander, after
-  upstream VIctory 86a5ed6). Measured here: about 40,000 records a frame
-  that no call had announced; their host slots were empty or stale.
-- A buffer view that does not start on an element of its buffer's host
-  copy gets a copy of its own bytes instead of being refused (after
-  upstream 86a5ed6): 3 to 6 such views a frame.
-- Room on the card is kept for the render targets and buffer copies a
-  world makes in its first frame: 98 buffer copies are made (945 MB) where
-  the runs before made 1, and the processor no longer compares 550 to
-  710 MB a frame looking for shader writes (25 MB now).
-- Levels on demand ran on the card for the first time
-  (`VICTORY_LEVELS_ON_DEMAND=1`, still off by default; with the fixes of
-  pull request #747 by AscilCH): 3.1 GB of the card not allocated for
-  texture levels the title does not hold, no device loss.
-- Guarded blocks under storage writes are opened by default; 14 more
-  shader programs translate; a program is translated with first-half
-  interpolation pairs only if it was refused for one (with that on for
-  every program, 8,551 working pixel programs came out changed).
-- Known and counted, not fixed yet: an indirect compute pass asks for
-  about 77,500 thread groups in x where one dispatch runs 65,535 (the
-  rest is cut off).
+**同一晚的更新：测试机上第一个房间现在渲染正常了**（墙、贴图、人物、灯），每帧 190 到 450 ms（每秒 2 到 5 帧）：画面这块追上来了，帧率还没有。除下面这份清单之外，起作用的是：
+- 游戏以裸字节复制进它堆里的描述符记录，在每次提交前被镜像（Flyander 的 pull request #305，基于上游 VIctory 86a5ed6）。这里测到：每帧约 40,000 条没有任何调用宣告过的记录；它们的宿主槽位是空的或过期的。
+- 不从其缓冲区宿主副本某个元素边界开始的缓冲视图，改为拿到自己的一份字节副本，而不是被拒绝（沿用上游 86a5ed6）：每帧 3 到 6 个这样的视图。
+- 为世界在第一帧产生的渲染目标和缓冲复制在显卡上留出空间：会做 98 次缓冲复制（945 MB），而之前的运行只做 1 次；处理器也不再每帧比较 550 到 710 MB 去找着色器写入（现在是 25 MB）。
+- 按需加载的关卡第一次在显卡上运行（`VICTORY_LEVELS_ON_DEMAND=1`，默认仍关；含 AscilCH 的 pull request #747 里的修复）：3.1 GB 不为游戏并不持有的贴图层级分配，没有设备丢失。
+- 存储写入之下的受保护块默认打开；又有 14 个着色器程序可翻译；某个程序只有在因「仅前半插值对」被拒时才用该方式重译（对每个程序都这样开时，有 8,551 个能工作的像素程序发生了变化）。
+- 已知并已计数、尚未修复：某个间接计算 pass 在 x 方向请求约 77,500 个线程组，而一次 dispatch 最多跑 65,535（其余被截断）。
 
-Memory sync between the title's memory and the copies on the card:
-- **A write through one view of a physical page is seen by the copies taken
-  through its other views** (`VICTORY_VIEW_GUARD=0` turns it off). The title
-  shows one page at several addresses and a copy was guarded at one of them
-  only. Measured on the test machine: 0.8 to 1.0 million such writes in a
-  five-minute run, every one of which used to leave a copy stale. Since it
-  went in, the first room had its walls in the later frames of 4 runs out of
-  4 (2 of 5 before); the room's very first shot still comes up without walls
-  in some runs.
-- Kernel reads into title memory are read beside and copied in, so a block
-  guarded again in between no longer fails the read.
-- Writes of the storage layer into physical pages are counted where the title
-  has those pages mapped (10,000 to 50,000 guarded blocks of copies lay under
-  them in every run) and can open the guards there:
-  `VICTORY_PAGE_WRITES=guards` (off by default; `1`, `slots`, `all` do more).
-- Failed page-destination reads are retried (`VICTORY_DSTORAGE_RETRIES=0` = as before).
+游戏内存与显卡上副本之间的内存同步：
+- **通过物理页某个视图的写入，会被通过它其他视图取到的副本看到**（`VICTORY_VIEW_GUARD=0` 关闭此行为）。游戏会把同一个页显示在多个地址上，而此前只在其一上设了守卫。在测试机上测得：五分钟运行里有 80 万到 100 万次这样的写入，此前每一次都会让副本变陈旧。自它合入后，4 次运行里有 4 次在后续帧中房间有墙（此前 5 次里 2 次）；房间的第一个镜头在某些运行中仍会没墙。
+- 内核读入游戏内存时改为旁读并复制进来，于是其间又被守卫的块不会再让这次读失败。
+- 存储层写入物理页时，会在游戏映射了这些页的地方被计数（每次运行都有 1 万到 5 万个受保护的副本块压在下面），并可以在那里打开守卫：`VICTORY_PAGE_WRITES=guards`（默认关；`1`、`slots`、`all` 做得更多）。
+- 失败的页目标读取会重试（`VICTORY_DSTORAGE_RETRIES=0` 表示维持原样）。
 
-Card memory (the test card is full from the first frame of the world: 85 to
-99 % of its budget for a whole run, about 26,000 texture copies let go and
-3,400 made again in five minutes, 2.8 GB of render targets that are all in
-use):
-- Levels on demand, **off by default** (`VICTORY_LEVELS_ON_DEMAND=1`): a
-  texture the title fills takes card memory only for the levels the title
-  holds (2.2 to 3.0 GB of the copies were levels it does not hold). Its test
-  runs on the software adapter; it has not run on a card yet.
-- Refused texture slots are held back for a few seconds so that a pass
-  reaches the slots behind them (`VICTORY_FULL_CARD_PASS=0` = as before);
-  room can be kept for the card copies of title buffers
-  (`VICTORY_CARD_ROOM_FOR_BUFFERS=1`, off).
+显卡内存（测试卡从世界第一帧起就是满的：整个运行占其预算的 85 到 99 %，五分钟内约 26,000 份贴图副本被放掉、3,400 份重新创建，2.8 GB 渲染目标全在使用中）：
+- 按需加载层级，**默认关**（`VICTORY_LEVELS_ON_DEMAND=1`）：游戏填充的贴图只为它持有的层级占显卡内存（副本里有 2.2 到 3.0 GB 是它并不持有的层级）。它的测试跑在软件适配器上，还没在真卡上跑过。
+- 被拒绝的贴图槽位会被压后几秒，好让某个 pass 能够到它们后面的槽位（`VICTORY_FULL_CARD_PASS=0` 表示维持原样）；也可以为游戏缓冲的显卡副本留空间（`VICTORY_CARD_ROOM_FOR_BUFFERS=1`，默认关）。
 
-Tools and diagnostics:
-- `victory translate <shader file> --warm all --jobs N` translates every
-  shader ahead of a run, on the processor only (about 4.5 to 6.5 minutes
-  here); the shader cache is keyed on the translator's source, so a new
-  build that does not touch the translator starts warm.
-- Counters, all off or diagnostics-only: `VICTORY_MERGE_RACE=1` (title bytes
-  a copy-back is about to put back to older values: none found in 138,000
-  copy-backs), `VICTORY_WALLS_TRACE`, `VICTORY_CARD_ACCOUNTING`, and a census
-  of the copies the texture sweep never lets go.
+工具与诊断：
+- `victory translate <着色器文件> --warm all --jobs N` 在运行前只用处理器把每个着色器翻译一遍（这里约 4.5 到 6.5 分钟）；着色器缓存以翻译器源码为键，所以没动翻译器的新构建一上来就是热的。
+- 计数器，全部默认关或仅诊断用：`VICTORY_MERGE_RACE=1`（一份回拷即将把游戏的字节退回到更旧的值：138,000 次回拷中一次都没发现）、`VICTORY_WALLS_TRACE`、`VICTORY_CARD_ACCOUNTING`，以及贴图清扫从不放掉的副本普查。
 
-### What this fork changed (summary)
+### 本 fork 改了什么（摘要）
 
-Rendering:
-- Meshlet culling read its scene buffers as the wrong kind of view, so the world drew almost nothing; fixed.
-- Per-draw descriptor tables could run out, after which draws used slots never made for them and the card hung; fixed.
-- Light packed by the game's compute shaders was read back through empty copies (sky, probes, fog); fixed for every mip level and layer.
-- The fog reconstruction, shadow-mask, hair, blend-shape skinning, fire and several material programs did not translate; fixed.
-- Gathers at a named mip level (with and without an offset) read level 0; fixed.
-- Implicit-level samples outside pixel shaders produced invalid DXIL in 730 compute programs; fixed.
-- Rectangle lists, depth and stencil twins for depth textures written by compute, texture read-backs.
-- Ray tracing, in progress and off by default: the game's own structure-builder programs translate, title memory can be read by raw address from shaders, the hardware ray/box and ray/triangle test is emulated in DXIL (checked against a reference on the GPU), and 59 of the 64 trace programs translate. Nothing is lit by it yet. See [docs/fork-ray-tracing.md](fork-ray-tracing.md).
+渲染：
+- Meshlet 剔除把场景缓冲按错误的视图类型读取，于是世界几乎什么都没画出来；已修。
+- 逐绘制的描述符表会用尽，之后绘制用到从未为它们创建的槽位，显卡挂死；已修。
+- 游戏计算着色器打包的光被通过空副本读回（天空、probe、雾）；已为每个 mip 层级和每一层修好。
+- 雾重建、阴影掩码、头发、混合形状蒙皮、火焰和若干材质程序无法翻译；已修。
+- 在指定 mip 层级上的采集（带偏移与不带偏移）读到了 0 层；已修。
+- 像素着色器之外对隐式层级的采样在 730 个计算程序里生成了非法 DXIL；已修。
+- 矩形列表、计算写入的深度贴图所用的深度与模板孪生、贴图回读。
+- 光追，进行中且默认关闭：游戏自己的结构构建程序能翻译，着色器能用裸地址读游戏内存，硬件的光线/盒与光线/三角形测试在 DXIL 里模拟（已在 GPU 上与参考实现比对），64 个追踪程序中 59 个能翻译。目前还没有任何东西被它照亮。见 [docs/fork-ray-tracing.md](fork-ray-tracing.md)。
 
-Speed and memory:
-- Waits for memory values, write-watch queries and page queries no longer walk page tables per call.
-- Large title buffers get a copy in card memory, with shader writes found by hashing on the card.
-- Submissions can be sent ahead of the wait for the card (`VICTORY_LATE_WAIT`), with a relay thread that lands results as the card finishes (`VICTORY_RELAY`): in a first five-minute run the card's idle time behind the submitting thread fell from about 136 to 30 ms per frame.
-- Independent host-copy refreshes run in parallel by default on systems with at least four logical CPUs (`VICTORY_WIDE_REFRESH=0` disables this; `=1` forces it). This targets the serial memory reads that previously cost about 45–50 ms per frame on the test run.
-- Title memory can be opened as a graphics heap so that buffers are used in place instead of copied (`VICTORY_INPLACE`, first stage only; a probe confirmed the approach on the test GPU).
-- The bindless texture queue no longer uploads stale views; the view table no longer grows without bound; the pipeline library is mapped instead of read into memory.
-- An intermittent device loss was traced to the pipeline library file being replaced while mapped; fixed.
+速度与内存：
+- 等待内存值、写监视查询和页查询不再每次调用都遍历页表。
+- 大的游戏缓冲在显卡内存里有副本，着色器写入通过在显卡上做哈希来发现。
+- 提交可以在等显卡之前先发出去（`VICTORY_LATE_WAIT`），再由一个中继线程在显卡完成时落结果（`VICTORY_RELAY`）：首次五分钟运行中，显卡在提交线程背后的空闲时间从每帧约 136 ms 降到 30 ms。
+- 独立宿主副本刷新在至少四个逻辑 CPU 的系统上默认并行（`VICTORY_WIDE_REFRESH=0` 关闭；`=1` 强制开启）。这是针对此前在测试运行中每帧要花约 45–50 ms 的串行内存读取。
+- 游戏内存可以作为图形堆打开，这样缓冲是就地使用而不是复制（`VICTORY_INPLACE`，仅第一阶段；一次探测在测试 GPU 上确认了这条路可行）。
+- bindless 贴图队列不再上传过期视图；视图表不再无上限增长；管线库改为映射而不是读进内存。
+- 一次间歇性设备丢失被追到「管线库文件在被映射期间被替换」；已修。
+- 翻译后的着色器在成品模块上多跑一遍清理（死代码、常量折叠、值复用、分支事实）；包的主机指令数下降约 43 %，在测试机上每帧省约 20 ms 显卡时间（`VICTORY_SHADER_OPT=0` 关闭）。
 
-- Translated shaders get clean-up passes over the finished module (dead code, constant folding, reuse of values, branch facts); the pack's host instruction count falls by about 43 %, worth about 20 ms of GPU time per frame on the test machine (`VICTORY_SHADER_OPT=0` turns them off).
+较新的速度改动大多藏在默认关闭的环境开关后面（`VICTORY_LATE_WAIT`、`VICTORY_RELAY`、`VICTORY_WIDE_BACK`、`VICTORY_CARD_BUFFERS_MIN_MB`、`VICTORY_INPLACE`、`VICTORY_BVH_BUILDER` 等）。独立宿主副本刷新是例外：在至少四个逻辑 CPU 的系统上自动使用并行工作线程。每个开关在读取它的代码处都有注释说明。
 
-Most of the newer speed changes sit behind environment switches that are off
-by default (`VICTORY_LATE_WAIT`, `VICTORY_RELAY`, `VICTORY_WIDE_BACK`,
-`VICTORY_CARD_BUFFERS_MIN_MB`, `VICTORY_INPLACE`, `VICTORY_BVH_BUILDER`, ...).
-Independent host-copy refreshes are the exception: they use parallel workers
-automatically on systems with at least four logical CPUs. Each switch is
-described in a comment where it is read.
+### 已知问题
 
-### Known problems
+- 阴影里的一切都是黑的（见上）。
+- 过场交接到游玩后，第一个游玩房间的内部有时没被绘制。
+- 游玩期间约 24 GB 内存在使用中。
+- 本 fork 在工作区 `Cargo.toml` 里关掉了几条风格 lint，等新代码整理完再打开。
+- 这里的许多改动是这款游戏、这块 GPU 专用的，有些在代码里标了 `shortcut:`，表示它们是对主机行为的近似。
 
-- Everything in shadow is black (see above).
-- The interior of the first gameplay room is sometimes not drawn after the cutscene hands over to gameplay.
-- Around 24 GB of memory is in use during play.
-- A few style lints are switched off for this fork in the workspace `Cargo.toml` until the newer code is tidied.
-- Many changes here are specific to this title and this GPU, and some are marked `shortcut:` in the code where they approximate what the console does.
+---
 
-Everything below this line is upstream VIctory's own README, unchanged; its
-status section describes upstream, not this fork.
+以下全部是上游 VIctory 自己的 README，未作改动；它的状态一节描述的是上游，不是本 fork。
 
 ---
 
 # VIctory
 
-Runs the title (Xbox Series X|S) natively on Windows, from files
-the user supplies.
+用用户自己提供的文件，在 Windows 上原生运行该游戏（Xbox Series X|S）。
 
-The title's x86-64 code runs unchanged inside our process; VIctory supplies
-the platform underneath it and converts the title's data, ahead of time where
-it can (shaders and pipelines too, see Getting started) and on first use
-otherwise. See [docs/architecture.md](architecture.md).
+游戏的 x86-64 代码在我们的进程里原样运行；VIctory 提供它下面的平台，并转换游戏的数据——能提前做的提前做（着色器和管线也是，见「快速开始」），否则在首次使用时做。见 [docs/architecture.md](architecture.md)。
 
-## Status (2026-11-24)
+## 状态（2026-11-24）
 
-**Not playable yet.** The title boots, runs its menus at its own 30 fps,
-loads the world and shows it: slowly, and with rendering defects.
+**还不能玩。** 游戏能启动，以它自己的 30 帧跑菜单，加载世界并显示出来：很慢，而且有渲染缺陷。
 
-| Stage | State |
+| 阶段 | 状态 |
 |-------|-------|
-| Boot, first-boot screens (accessibility, language, settings, legal) | works, 30 fps |
-| Intro video with sound | works |
-| Start screen, profile and saves | works |
-| Loading into the world (about 50 s) | works |
-| The world (first mission's intro) | drawn and shown: streets, buildings, vehicles, characters, the title card and credits; 1-2 s per frame. Surfaces are unlit, a band of distant geometry is missing, characters come out broken in some shots |
+| 启动、首次开机的几个画面（无障碍、语言、设置、法律条款） | 正常，30 帧 |
+| 带声音的开场视频 | 正常 |
+| 开始画面、档案与存档 | 正常 |
+| 载入世界（约 50 秒） | 正常 |
+| 世界（第一个任务的序） | 能绘制并显示：街道、建筑、载具、角色、标题卡和制作名单；每帧 1–2 秒。表面没有光照，远处有一带几何缺失，某些镜头里角色是坏的 |
 
-Tested on one machine: Windows 11, AMD RX 6700 XT.
+在一台机器上测过：Windows 11、AMD RX 6700 XT。
 
-> **Warning.** Entering the world on a real GPU has hung it in earlier
-> builds, and Windows then resets the display driver (every monitor goes
-> black for a moment). The latest runs did not, but it is not ruled out; a
-> run can also end on a GPU fault (`crashes.log`). A diagnostics build with
-> `VICTORY_D3D12_WARP=1` renders on the software adapter instead (too slow
-> to reach the world in minutes).
+> **警告。** 在更早的构建里，进入世界曾把真实显卡挂死，随后 Windows 会重置显示驱动（所有显示器黑一下）。最近的运行没有发生，但不能排除；运行也可能以 GPU 故障结束（`crashes.log`）。带 `VICTORY_D3D12_WARP=1` 的诊断构建改在软件适配器上渲染（太慢，几分钟内到不了世界）。
 
-What each part does today and what it still needs:
+各部分今天做到什么、还需要什么：
 
-| Subsystem | Today | Needs |
+| 子系统 | 今天 | 还需要 |
 |-----------|-------|-------|
-| Loader | Runs the title's executable and its DLLs in our process; crash reports name the faulting code and are kept in `crashes.log` | – |
-| Runtime services | One signed-in offline user, licences, packages, saves that survive a kill at any step, text entry dialog | Speech is silent; the dialog and relaunch are untested live |
-| Network | Offline by design: the title cannot reach the network | – |
-| Files and streaming | Archives and streamed data read, zlib and BCPack decoded in parallel | Loading is limited by writes into title memory |
-| Input | XInput pads, keyboard, keyboard stand-in pad | Trigger rumble |
-| Audio | Menu, video and loading sound; XMA voices and Opus streams decode | Reverb is silent; Opus results unverified against the title |
-| GPU: menus | Draws, compute and presentation on host D3D12; only changed title memory is copied | Frame pacing drifts on one screen in release builds |
-| GPU: world | The scene is drawn and presented: mesh pipelines, indirect execution, views the shaders pick from the heap themselves, title memory read by address (ray-tracing structures), depth written from compute, pipelines pre-built or made by worker threads and kept on disk | Lighting (surfaces are unlit) and some missing geometry; frames take 1-2 s; draws of untranslated shaders are dropped; real queries, depth bounds, HDR and scaling are missing |
-| Shaders | Console GPU code recompiled to DXIL, ahead of time (`translate --cache`) or at first use, cached on disk. Menus: all. World: mesh 8,765 of 8,765, vertex/pixel 12,550 of 12,592, compute 2,579 of 2,637 | Merged geometry stages (195 programs) and about 100 others; fused multiply-adds follow the host GPU; some compute programs need a GPU with 64-lane waves |
-| Textures | Console tiled layouts and detiling for the modes the title uses | Render-target metadata planes |
-| Series S mode | Runs through the menus to the loading screen | The world, as above |
+| 加载器 | 在我们的进程里运行游戏的可执行文件及其 DLL；崩溃报告指出故障代码并记入 `crashes.log` | – |
+| 运行时服务 | 一个已登录的离线用户、许可、包、任一步骤被杀都不会坏的存档、文本输入对话框 | 语音是静音的；对话框与重启未实测 |
+| 网络 | 按设计离线：游戏无法访问网络 | – |
+| 文件与流式加载 | 归档与流式数据可读，zlib 与 BCPack 并行解码 | 载入受写入游戏内存限制 |
+| 输入 | XInput 手柄、键盘、键盘替身手柄 | 扳机震动 |
+| 音频 | 菜单、视频和加载音效；XMA 语音与 Opus 流可解码 | 混响静音；Opus 结果未与游戏对照验证 |
+| GPU：菜单 | 在宿主 D3D12 上做绘制、计算与呈现；只复制发生变化的游戏内存 | 发布构建里某个画面上的帧节奏会漂移 |
+| GPU：世界 | 场景能绘制并呈现：mesh 管线、间接执行、着色器自行从堆里挑选的视图、按地址读游戏内存（光追结构）、计算写深度、预建或由工作线程创建并落盘的管线 | 光照（表面无光照）和部分缺失的几何；每帧 1–2 秒；未翻译着色器的绘制被丢弃；真实查询、深度范围、HDR 与缩放缺失 |
+| 着色器 | 主机 GPU 代码重编译为 DXIL，可提前（`translate --cache`）或首次使用时进行，并落盘缓存。菜单：全部。世界：mesh 8,765/8,765、顶点/像素 12,550/12,592、计算 2,579/2,637 | 合并的几何阶段（195 个程序）和另外约 100 个；融合乘加跟随宿主 GPU；部分计算程序需要 64 lane wave 的 GPU |
+| 贴图 | 游戏所用模式的主机平铺布局与去平铺 | 渲染目标的元数据平面 |
+| Series S 模式 | 能穿过菜单到加载画面 | 世界部分同上 |
 
-## Getting started
+## 快速开始
 
-Requirements: Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with
-shader model 6.6 (and mesh shaders for the world), Rust (pinned in
-`rust-toolchain.toml`).
+要求：Windows 10/11 x64、支持 AVX2 的 CPU、支持 Shader Model 6.6 的 Direct3D 12 显卡（世界部分还需要 mesh shader）、Rust（在 `rust-toolchain.toml` 中锁定）。
 
-To install Rust, use rustup (`winget install --id Rustlang.Rustup -e`, or
-the installer from https://rustup.rs). The first `cargo` command in this
-repository then fetches the pinned toolchain. Building needs the MSVC C++
-build tools: Visual Studio or its Build Tools with the "Desktop development
-with C++" workload.
+装 Rust 用 rustup（`winget install --id Rustlang.Rustup -e`，或用 https://rustup.rs 上的安装器）。之后在本仓库里第一次运行 `cargo` 会拉取锁定的工具链。编译需要 MSVC C++ 生成工具：Visual Studio 或其 Build Tools，带「使用 C++ 的桌面开发」工作负载。
 
-The title also needs several GiB of available Windows commit at startup.
-Check **Committed** under **Task Manager → Performance → Memory**. If
-`crashes.log` reports Windows error 1455, close other applications or increase
-the Windows paging file size, then retry.
+游戏启动时还需要几 GiB 可用的 Windows 提交量。在 **任务管理器 → 性能 → 内存** 里看 **已提交**。如果 `crashes.log` 报 Windows 错误 1455，关掉其他程序或增大 Windows 页面文件，然后重试。
 
 ```powershell
-cargo xtask install-hooks                # asset-policy check on every commit
-copy victory.example.toml victory.toml   # then set your paths (outside the repo)
-cargo test --workspace                   # needs no game data
-cargo run -p victory -- config           # check your paths
+cargo xtask install-hooks                # 每次提交时检查素材政策
+copy victory.example.toml victory.toml   # 然后设置你的路径（放在仓库之外）
+cargo test --workspace                   # 不需要游戏数据
+cargo run -p victory -- config           # 检查你的路径
 ```
 
-Run the title:
+运行游戏：
 
 ```powershell
 cargo build --release -p victory
-target\release\victory.exe run <game dir>\<the title's exe> --execute
+target\release\victory.exe run <游戏目录>\<游戏 exe> --execute
 ```
 
-The window caption shows the framerate. Saves, settings and `crashes.log`
-are kept under the data folder (default `%LOCALAPPDATA%\victory\data`), derived
-data under the cache folder.
+窗口标题显示帧率。存档、设置和 `crashes.log` 放在 data 文件夹（默认 `%LOCALAPPDATA%\victory\data`），派生数据放在 cache 文件夹。
 
-Set `VICTORY_WINDOW_MAX=1920x1080` before launching to limit the title's
-top-level window to that bounding box. Smaller windows keep their size,
-larger windows keep their proportions, and the monitor's work area still
-limits them. This scales the displayed image; it does not change the
-console render resolution or the swap-chain buffers. With the variable
-unset, window sizing is unchanged.
+启动前设 `VICTORY_WINDOW_MAX=1920x1080` 可以把游戏的顶层窗口限制在这个框内。比它小的窗口保持原尺寸，比它大的保持比例，显示器工作区仍然限制它们。这只缩放显示的图像；不改变主机渲染分辨率，也不改变交换链缓冲。不设该变量时，窗口尺寸行为不变。
 
-Input: XInput pads. With none connected the keyboard is a pad while the
-title's window has focus:
+输入：XInput 手柄。一个都没接时，游戏窗口有焦点期间键盘充当手柄：
 
-| Keys | Pad |
+| 按键 | 手柄 |
 |------|-----|
-| W A S D / I J K L | left / right stick |
-| arrows | D-pad |
-| Enter, Backspace, X, Y | A, B, X, Y |
-| Q / E, Z / C | shoulders, triggers |
-| F / H | stick clicks |
-| Esc, Tab | Menu, View |
+| W A S D / I J K L | 左 / 右摇杆 |
+| 方向键 | 十字键 |
+| 回车、退格、X、Y | A、B、X、Y |
+| Q / E、Z / C | 肩键、扳机 |
+| F / H | 摇杆按下 |
+| Esc、Tab | Menu、View |
 
-## Commands
+## 命令
 
 ```
 victory inspect <exe|dll> [--imports] [--exports]
@@ -271,68 +174,62 @@ victory lib-exports <import.lib> [--list]
 victory shader-info [paths...] [--verbose] [--disasm]
 victory translate [paths...] [--validate] [--pipelines] [--list] [--jobs N]
 victory run <exe> [--execute] [--unimplemented trap|zero] [--strict]
-            [--console series-x|series-s] [-- <title arguments>]
+            [--console series-x|series-s] [-- <游戏参数>]
 victory config
 ```
 
-Logging: `VICTORY_LOG=victory_loader=trace,info` (a release build logs
-info and above).
+日志：`VICTORY_LOG=victory_loader=trace,info`（发布构建记录 info 及以上）。
 
-### Windows shader-test validator
+### Windows 着色器测试校验器
 
-The shader tests use `dxil.dll` to validate Shader Model 6.6 containers.
-An older Windows SDK validator can load successfully but reject them with
-`Unknown shader model 'ps_6_6'`. If this happens, use a current x64 validator
-from [Microsoft's DirectX Shader Compiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
-or a current Windows SDK. Set its path for the test session:
+着色器测试用 `dxil.dll` 校验 Shader Model 6.6 容器。较老的 Windows SDK 校验器能成功加载，却会以 `Unknown shader model 'ps_6_6'` 拒绝它们。遇到这种情况，改用来自[微软 DirectX Shader Compiler 发布页](https://github.com/microsoft/DirectXShaderCompiler/releases)的当前 x64 校验器，或较新的 Windows SDK。为测试会话设置它的路径：
 
 ```powershell
 $env:VICTORY_DXIL = 'C:\tools\dxc\bin\x64\dxil.dll'
 cargo test -p victory-shader --lib --locked -- --test-threads=1
 ```
 
-Without this override, the validator loader selects the newest installed
-Windows SDK's `bin/<version>/x64/dxil.dll`, then falls back to the DLL search
-path when no SDK copy is found. This is a test/offline-validation dependency;
-the translated shaders do not require it at runtime.
+不做这个覆盖时，校验器加载器会选择已安装的最新 Windows SDK 的 `bin/<版本>/x64/dxil.dll`，找不到 SDK 副本时回退到 DLL 搜索路径。这是测试/离线校验的依赖；翻译后的着色器在运行时不需要它。
 
-## Debugging
+## 调试
 
-A release build has no debugging aids. Build them in with
+发布构建没有调试辅助。用下面的命令把调试辅助编进去
 
 ```powershell
 cargo build --profile diag -p victory --features diagnostics   # target\diag\victory.exe
 ```
 
-The on/off switches below (`...=1`) are off when unset or set to `0`.
+下面这些开关（`...=1`）在不设置或设为 `0` 时关闭。
 
-| Variable | Effect |
+| 变量 | 作用 |
 |----------|--------|
-| `VICTORY_LOG=<target>=debug,...` | debug and trace output |
-| `VICTORY_STACKS=20,60` | every thread's stack at those seconds |
-| `VICTORY_WATCH=<rva>,...` | logs a title u32 when it changes |
-| `VICTORY_POKE=<rva>:<byte>,...` | writes a title byte twice a second (a hang watchdog's tick, say) |
-| `VICTORY_KEYS=30:Enter,35:X` | presses keys at those seconds, focus or not |
-| `VICTORY_KEYS_FROM=world` | `VICTORY_KEYS` counts from the world's first frame (500 draws or more), so a route starts at the same place whatever loading took; `VICTORY_KEYS_FILE` is not held back |
-| `VICTORY_CRASH_SAVE=<rva>:<len>,...` | saves title memory to the cache folder on a crash |
-| `VICTORY_CAPTURE=<dir>` | saves presented frames (powers of two, or `VICTORY_CAPTURE_FRAMES=<list>`) |
-| `VICTORY_CAPTURE_ON_REQUEST=1` | create an empty `next-frame.request` in the capture directory to record one upcoming frame, including its operations and any enabled target dumps |
-| `VICTORY_DUMP_TARGETS=1` | saves the render targets of selected frames in the capture directory |
-| `VICTORY_D3D12_DEBUG=1` | host debug layer |
-| `VICTORY_D3D12_GBV=1` | with the above, GPU-based validation (bad descriptor use reported, not faulted; slow) |
-| `VICTORY_D3D12_DRED=1` | on a GPU failure, the allocation hit and the commands in flight |
-| `VICTORY_PIPELINE_WAIT_MS=24` | reduce the per-frame wait for background pipeline creation from the default of 500 ms. A draw can be omitted until its pipeline is ready |
-| `VICTORY_SKIP_PIPELINES=<hash>,...` | omit draws and dispatches, including indirect ones, whose pipeline contains a listed 16-digit shader hash |
-| `VICTORY_GPU_TIMING=1` | with the above, each list of a submission run and timed on its own; slow lists logged with their slowest commands |
-| `VICTORY_D3D12_WARP=1` | host device on the software adapter (slow; cannot reset the driver) |
-| `VICTORY_SHADER_LOOP_LIMIT=<n>` | translated shader loops stop after `n` iterations per lane instead of 2^20 (own shader cache entries); if a lower `n` makes world frames much faster, loops hitting the limit are what makes them slow |
-| `VICTORY_AUDIO_CAPTURE=<file.wav>` | records what the title plays (our process only) |
-| `VICTORY_XMA_DUMP=<dir>` | saves the first 32 XMA voices' context and input |
+| `VICTORY_LOG=<target>=debug,...` | debug 与 trace 输出 |
+| `VICTORY_STACKS=20,60` | 在这些秒数时打印每个线程的栈 |
+| `VICTORY_WATCH=<rva>,...` | 某处游戏 u32 变化时记一条 |
+| `VICTORY_POKE=<rva>:<字节>,...` | 每秒两次写入某个游戏字节（例如某个挂死看门狗的 tick） |
+| `VICTORY_KEYS=30:Enter,35:X` | 在这些秒数按键，不论有无焦点 |
+| `VICTORY_KEYS_FROM=world` | `VICTORY_KEYS` 从世界第一帧（500 次以上绘制）开始计数，这样无论载入多久，路线都从同一位置起；`VICTORY_KEYS_FILE` 不受此影响 |
+| `VICTORY_CRASH_SAVE=<rva>:<长度>,...` | 崩溃时把游戏内存存到缓存文件夹 |
+| `VICTORY_CAPTURE=<目录>` | 保存已呈现的帧（2 的幂次，或 `VICTORY_CAPTURE_FRAMES=<列表>`） |
+| `VICTORY_CAPTURE_ON_REQUEST=1` | 在捕获目录里建一个空的 `next-frame.request`，即可录制下一个即将到来的帧，包括其操作和任何已启用的目标转储 |
+| `VICTORY_DUMP_TARGETS=1` | 把所选帧的渲染目标存到捕获目录 |
+| `VICTORY_D3D12_DEBUG=1` | 宿主调试层 |
+| `VICTORY_D3D12_GBV=1` | 与上一条合用，启用基于 GPU 的校验（错误的描述符使用会被报告，而不是故障；很慢） |
+| `VICTORY_D3D12_DRED=1` | GPU 失败时给出命中的分配和飞行中的命令 |
+| `VICTORY_PIPELINE_WAIT_MS=24` | 把每帧等待后台管线创建的时间从默认 500 ms 调小。管线就绪之前，某个绘制可能被省略 |
+| `VICTORY_SKIP_PIPELINES=<hash>,...` | 省略管线中含所列 16 位着色器哈希的绘制和 dispatch，包括间接的 |
+| `VICTORY_GPU_TIMING=1` | 与上一条合用，把一次提交的每个列表各自运行并计时；慢列表连同其最慢命令一起记录 |
+| `VICTORY_D3D12_WARP=1` | 宿主设备用软件适配器（很慢；不会重置驱动） |
+| `VICTORY_SHADER_LOOP_LIMIT=<n>` | 翻译后的着色器循环每个 lane 在 `n` 次迭代后停止，而不是 2^20（有独立的着色器缓存条目）；如果调低 `n` 让世界帧快很多，那就是撞上限的循环在拖慢它 |
+| `VICTORY_AUDIO_CAPTURE=<file.wav>` | 录下游戏播放的声音（仅我们的进程） |
+| `VICTORY_XMA_DUMP=<目录>` | 保存前 32 个 XMA 语音的上下文和输入 |
 
-Every build appends crashes and host GPU failures to `crashes.log` in the
-title's data folder.
+每个构建都会把崩溃和宿主 GPU 故障追加到游戏 data 文件夹里的 `crashes.log`。
 
-## License
+## 许可
 
-GPL-3.0-or-later. See [LICENSE](../LICENSE).
+GPL-3.0-or-later。见 [LICENSE](../LICENSE)。
 
+---
+
+**QQ 交流群：913918345**
