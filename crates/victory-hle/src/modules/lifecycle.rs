@@ -618,6 +618,7 @@ fn hook(hwnd: HWND, orig_w: i32, orig_h: i32) {
     if hwnd.is_null() {
         return;
     }
+    keep_awake();
     // SAFETY: a window this thread just created. The title's procedure is
     // stored before ours can run.
     unsafe {
@@ -633,6 +634,21 @@ fn hook(hwnd: HWND, orig_w: i32, orig_h: i32) {
         }
     }
     super::gameinput::register_raw_mouse(hwnd);
+}
+
+/// 主机跑游戏时不会睡；Windows 会，而且只插手柄不会重置空闲计时（键鼠才会），
+/// 纯手柄一局游戏能睡过去。在标题自己的线程上请求系统和显示器保持唤醒，
+/// 该线程活到标题结束；进程退出时自动清除（`VICTORY_KEEP_AWAKE=0` 关掉）。
+fn keep_awake() {
+    use windows_sys::Win32::System::Power::{
+        ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    };
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_KEEP_AWAKE").is_none_or(|v| v != "0")) {
+        return;
+    }
+    // SAFETY: 在调用线程上发一个普通的电源请求。
+    unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
 }
 
 extern "system" fn window_proc(
