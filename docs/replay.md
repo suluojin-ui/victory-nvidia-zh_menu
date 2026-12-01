@@ -1,162 +1,107 @@
-# Recording a frame and running it again
+# 录一帧，再重放它
 
-A diagnostics build can write down one frame's D3D12 work (what the host
-layer sends to the card, and the memory it reads) and run it again without
-the title, to see where the card's time goes and to try changes in seconds.
-Code: `crates/victory-gpu/src/replay`.
+诊断构建可以把某一帧的 D3D12 工作（宿主层发给显卡的东西，以及它读的内存）记录下来，然后脱离游戏重放，用来看显卡时间花在哪、几秒钟就能试改动。代码在 `crates/victory-gpu/src/replay`。
 
-## Recording
+## 录制
 
-Off unless `VICTORY_RECORD` is set. Build with
-`cargo build --locked --profile diag -p victory --features diagnostics`.
+不设 `VICTORY_RECORD` 就不录。构建：
+`cargo build --locked --profile diag -p victory --features diagnostics`。
 
-| variable | meaning |
+| 变量 | 含义 |
 |---|---|
-| `VICTORY_RECORD=<folder>` | on; the capture goes to `<folder>\capture-<n>` (outside the repository) |
-| `VICTORY_RECORD_AT=<seconds>` or `f<frame>` | when: seconds after the device was made, or a number of presents. Unset: only the trigger file |
-| file `<folder>\go` | when it appears, the capture starts (always watched) |
-| `VICTORY_RECORD_FRAMES=<n>` | frames to capture (1) |
-| `VICTORY_RECORD_ALWAYS=1` | record lists from the start: needed only if notes say lists were not recorded (a title that submits old lists again) |
+| `VICTORY_RECORD=<文件夹>` | 打开；录制写到 `<文件夹>\capture-<n>`（在仓库之外） |
+| `VICTORY_RECORD_AT=<秒>` 或 `f<帧>` | 何时：设备创建后的秒数，或 present 的次数。不设：只等触发文件 |
+| 文件 `<文件夹>\go` | 它一出现就开始录制（一直在监视） |
+| `VICTORY_RECORD_FRAMES=<n>` | 录几帧（1） |
+| `VICTORY_RECORD_ALWAYS=1` | 从一开始就记录列表：只有在 notes 说「列表没被记录」时才需要（游戏会重复提交旧列表的情况） |
 
-At the time given, lists are recorded for a few frames, until a frame's lists
-were all recorded; the next frame is captured: everything sent to the drawing
-queue between two presents (the first may be the swap chain's own work for
-the frame before). One capture per process. At the frame's first submission
-the card is drained and its memory copied out; before each later one the card
-is drained again and what the CPU changed is written. The title stands still
-meanwhile. `frame recorder: the frame is captured` in the log and `frame.bin`
-in the folder mean it is done; `failed.txt` that it failed.
+到指定时刻，先连着几帧记录列表，直到某一帧的列表全部录完；然后捕获下一帧：两次 present 之间发到绘制队列的一切（第一次可能是交换链自己为前一帧做的工作）。每个进程只捕获一次。该帧第一次提交时把显卡排空并拷出其内存；之后每次提交前排空一次并写入 CPU 改动的内容。期间游戏停住。日志里的 `frame recorder: the frame is captured` 和文件夹里出现 `frame.bin` 表示完成；出现 `failed.txt` 表示失败。
 
-**Read `notes.txt`**: everything that could not be recorded is listed there
-(and in every replay's report). Only the line with the totals, waits of the
-drawing queue and lists of another queue (the relay's copies) are expected.
+**一定要读 `notes.txt`**：所有没能记录的东西都列在那里（每次重放的报告里也有）。只有「总数」那一行、绘制队列的等待、以及另一个队列（中继的复制）的列表属于预期内。
 
-Measured on a made-up frame of a title's size (12,000 resources, 1.5 million
-views, 30 submissions, 40,000 calls): a frame takes 3-10 ms more with the
-recorder on, the capture stands still for 5.4 s and is 9 GB (8 GB of the card's
-memory at 2.3 GB/s, 1 GB the CPU wrote). The recorder holds a copy of the
-memory both sides see that the frame reads, and 1 GB or more of read-back
-buffers, until it is done.
+在一个按游戏规模虚构的帧上测得（12,000 个资源、150 万个视图、30 次提交、40,000 次调用）：开着录制器每帧多花 3–10 ms，捕获时停住 5.4 秒，体积 9 GB（其中 8 GB 是显卡内存在 2.3 GB/s 下，1 GB 是 CPU 写的）。录制器会持有该帧读取的、双方都能看到的内存的副本，以及 1 GB 以上的回读缓冲，直到完成。
 
-## Running it
+## 重放
 
-    victory replay <folder> [--loops 5] [--timing detailed] [experiments]
+    victory replay <文件夹> [--loops 5] [--timing detailed] [各实验开关]
 
-`<folder>` is the one given as `VICTORY_RECORD` (its last capture) or a
-capture. Each loop puts back what the one before changed and sends the frame
-without waiting between submissions. Reported, from timestamps on the card:
-the frame (first list's start to last list's end), each submission, copies
-that stand for what the CPU wrote between submissions (not the title's cost),
-and gaps. With `--timing detailed`, each command: sums by kind and the
-costliest pipelines with the names the runtime logs and their DXIL hashes
-(blake3). A command's time is from the end of the one before to its own end:
-draws overlap, so it is a share of the list, not a cost alone; the extra
-timestamps cost a little too. The picture goes to `replay.png` and is compared
-with the presented one.
+`<文件夹>` 是给 `VICTORY_RECORD` 的那个（用它最后一次捕获），或者直接给某个 capture。每一轮都把上一轮改动过的东西还原，然后不等提交之间的间隔直接把帧发出去。报告基于显卡上的时间戳：整帧（第一个列表开始到最后一个列表结束）、每次提交、代表 CPU 在提交之间写了什么的复制（不是游戏的开销），以及空隙。加 `--timing detailed`，逐命令给出：按类别汇总，以及最贵的管线，附运行时记录的名字和它们的 DXIL 哈希（blake3）。一条命令的时间是从上一条结束到它自己结束：绘制会重叠，所以这是它在列表里的份额，不是单独的成本；额外的时间戳也有点开销。画面写到 `replay.png`，并与 present 的那张比较。
 
-| switch | does |
+| 开关 | 作用 |
 |---|---|
-| `--compare` | runs the frame unchanged and with the experiments turn by turn, and prints the difference |
-| `--skip-clamps` | no argument clamps and no barriers of their scratch buffers; draws read arguments kept from a first run |
-| `--batch-clamps` / `--batch-clamps 2` | argument clamps in batches, as `VICTORY_INDIRECT_BATCH=2` / `=1` does |
-| `--skip-hash-passes` | no compare/rehash passes over card buffers |
-| `--no-barriers` | no unordered-access barriers |
-| `--merge-barriers` | joins barrier calls with no work between them |
-| `--buffers vram` / `sysmem` | all buffers in the card's / the PC's memory |
-| `--only-buffers <what>` | with `--buffers`: only the buffers all of these match: `name=<text>`, `min=<bytes>`, `max=<bytes>`, `seen=No`, `Cached` or `Combined`, `id=<a>..<b>`, or `!` and one of them (repeatable) |
-| `--listing 3..7` | only writes the frame's buffers and those lists' commands |
-| `--one-submit` | one `ExecuteCommandLists`, with a full wait between the former ones |
-| `--only 3..7` | runs these lists; of the others only barriers |
-| `--no-merge` | copies of what the CPU wrote also overwrite the card's own results (below) |
-| `--skip-shader <text>` | leaves out what runs pipelines with the text in their name or DXIL hash (repeatable) |
-| `--shaders <folder>` | takes shaders from the folder where it has them: `<hash>.dxil`, by the hash the runtime names the title's shader by (a pass of ours: its own DXIL hash); with `--compare --shaders-b <folder>` a second set, turn by turn with the first |
-| `--retranslate <folder>` | only writes that folder: the capture's shaders translated by this build with the `VICTORY_*` switches of this run (`--view-limit`, `--raw-views`: the view heap's null slot and where raw views start, as the capture's shaders have them) |
-| `--no-restore` | leaves what a loop changed, and makes no copies to restore from (of a capture that does not fit in the card's memory with them) |
-| `--pace <ms>` | a wait after each submission sent: the card stands idle between them, as in a game that prepares the next one |
-| `--awake` | keeps the card's clocks up (`VICTORY_CARD_AWAKE=1`) |
-| `--breadcrumbs` | the system's breadcrumbs (`VICTORY_D3D12_DRED=light`) |
-| `--debug-layer` | D3D12's debug layer; its errors in the report |
+| `--compare` | 原样跑一遍，再逐个打开实验各跑一遍，打印差异 |
+| `--skip-clamps` | 不设参数钳位的缓冲和它们的暂存缓冲的屏障；绘制读取第一次运行时保留的参数 |
+| `--batch-clamps` / `--batch-clamps 2` | 批量做参数钳位，等同于 `VICTORY_INDIRECT_BATCH=2` / `=1` |
+| `--skip-hash-passes` | 不对显卡缓冲做比较/重哈希的 pass |
+| `--no-barriers` | 不加 UAV 屏障 |
+| `--merge-barriers` | 合并中间没有工作的屏障调用 |
+| `--buffers vram` / `sysmem` | 所有缓冲放在显卡 / 电脑内存 |
+| `--only-buffers <条件>` | 配 `--buffers`：只处理同时满足这些条件的缓冲：`name=<文本>`、`min=<字节>`、`max=<字节>`、`seen=No`、`Cached` 或 `Combined`、`id=<a>..<b>`，或者 `!` 加其中之一（可重复） |
+| `--listing 3..7` | 只写出该帧的缓冲和那些列表的命令 |
+| `--one-submit` | 只调一次 `ExecuteCommandLists`，原来各次之间加完整等待 |
+| `--only 3..7` | 只跑这些列表；其他的只保留屏障 |
+| `--no-merge` | CPU 写入内容的复制也会覆盖显卡自己的结果（见下） |
+| `--skip-shader <文本>` | 跳过名字或 DXIL 哈希含该文本的管线的执行（可重复） |
+| `--shaders <文件夹>` | 从该文件夹取它有的着色器：`<hash>.dxil`，哈希用运行时给游戏着色器命名的那套（我们自己的 pass 则用它自己的 DXIL 哈希）；配 `--compare --shaders-b <文件夹>` 可以第二套，与第一套轮流 |
+| `--retranslate <文件夹>` | 只写那个文件夹：把捕获里的着色器用本构建、本次运行的 `VICTORY_*` 开关重译（`--view-limit`、`--raw-views`：视图堆的空槽位和裸视图起始位置，按捕获里的着色器所用的值） |
+| `--no-restore` | 保留一轮改动过的东西，也不为还原做副本（用于本身加上副本就装不进显卡内存的捕获） |
+| `--pace <ms>` | 每次提交发出后等一会儿：显卡在提交之间空闲，如同一个正在准备下一帧的游戏 |
+| `--awake` | 保持显卡频率不掉（`VICTORY_CARD_AWAKE=1`） |
+| `--breadcrumbs` | 系统的面包屑（`VICTORY_D3D12_DRED=light`） |
+| `--debug-layer` | D3D12 调试层；其错误写进报告 |
 
-Use the median of several loops; the first is slower. An experiment that
-leaves out waits or work can draw another picture and, with wild data, lose
-the device: save work in other programs first. Do not run the title at the
-same time.
+请用多轮的中位数；第一轮偏慢。省掉等待或工作量的实验可能画出另一张图，数据离谱时还可能丢掉设备：先把活存到别的程序里。不要同时跑游戏。
 
-## What draws a pixel
+## 是哪个绘制画出了某个像素
 
-    victory replay <folder> --pixel 1234,567 [--of 1280x720] [--lists 40..80]
+    victory replay <文件夹> --pixel 1234,567 [--of 1280x720] [--lists 40..80]
 
-runs the frame once with copies of the texel under the point after every
-command that can change it, and names each command that did with its pipeline
-(id, name, DXIL hashes) and the values before and after: draws with their
-targets (where the viewport has the picture's shape), dispatches and draws with
-the textures of the picture's shape shaders may write at that time, copies,
-resolves and clears. `--of` is the size of the picture the point was read from
-(a screenshot's). The commands are numbered `<list>:<command>` as in
-`--listing`, `--slots` and `--looks`.
+把帧跑一遍，在每条可能改到该点纹素的命令之后复制该纹素，并列出真正改到它的每条命令，附管线（id、名字、DXIL 哈希）和改动前后的值：带目标（视口处画面形状相符时）的绘制、在该时刻可能写画面形状贴图的 dispatch 和绘制、复制、resolve 和清除。`--of` 是读该点时那张画面的尺寸（比如截图）。命令按 `--listing`、`--slots`、`--looks` 里的方式编号为 `<列表>:<命令>`。
 
-| switch | does |
+| 开关 | 作用 |
 |---|---|
-| `--pixel <id>[.<sub>]:<x>,<y>` | a texel of one texture instead (repeatable, both kinds) |
-| `--depth` | depth targets too: the whole target is copied after each draw |
-| `--targets-only` | no textures of unordered access: fewer copies |
-| `--split <list>:<command>` | the draws of that indirect call one by one, each named |
-| `--lists 40..80` | only these lists are looked into |
+| `--pixel <id>[.<sub>]:<x>,<y>` | 改为看某张贴图的纹素（可重复，两种都行） |
+| `--depth` | 深度目标也算：每次绘制后复制整个目标 |
+| `--targets-only` | 不看 UAV 贴图：副本更少 |
+| `--split <列表>:<命令>` | 把该间接调用的绘制逐条展开，各自命名 |
+| `--lists 40..80` | 只看这些列表 |
 
-A texture that was changed by what is not looked into is reported as "changed
-unseen". Copies of 3D textures' targets are of the slice drawn to.
+被没有检查的东西改过的贴图会报成「改过但未见」。3D 贴图目标的复制只针对被绘制的那一层。
 
-## Runs that differ
+## 结果会不一样的运行
 
-Shaders that give out places with atomics (the title's culling) give other
-ones in every run. The host layer brings such results to title memory and
-sends 64 KiB pieces of it up again, so the recorded copies hold the recorded
-run's results. Put over a replay's own, lists and what points into them are of
-two runs, and things are drawn from other things' lists. So copies of what the
-CPU wrote leave alone words the card has written in this run (`merge.rs`; the
-report counts them). `--no-merge` runs the copies as recorded.
+用原子操作发放位置的着色器（游戏的剔除）每次运行给出的位置都不同。宿主层把这类结果带回游戏内存，再把其中 64 KiB 的片段上传回去，所以录下的副本里是录制那次运行的结果。把它盖到重放自己的结果上，列表和指向它们的东西就来自两次运行，会用别人列表里的东西来绘制。因此 CPU 写入内容的复制会避开本次运行中显卡已经写过的字（`merge.rs`；报告会统计）。`--no-merge` 则按录制原样执行复制。
 
-| switch | does |
+| 开关 | 作用 |
 |---|---|
-| `--wait-all` / `--wait-lists` | a full wait after every command / each list sent alone and waited for: if pictures still differ, waits are not what is missing |
-| `--diverge [runs]` | runs each list this often from the very same memory, finds the first commands that make different memory of it, and says what differs (same values in another order: places given out); contents go to `diverge` in the capture |
-| `--diverge-picture [runs]` | from each list on, runs the rest this often from the same memory: where the pictures start to agree, what lies before decides. `--lists 76 --commands 0..900 --step 8` goes into one list |
-| `--diverge 10 --lists 76 --draws <text>` | each draw of the pipelines named, alone, this often: how many outcomes, and what it reads |
-| `--watch <id>:<offset>:<bytes>` | which lists (with `--lists`: commands) change those words |
-| `--slots <list>:<command>` | the heap slots its constants name |
-| `--check-written` | that everything the frame changes is put back |
-| `--upcopies` | runs the frame twice: which words the copies of the CPU's sides of card buffers bring that the card holds another value of (those the card wrote alike in both runs are the ones to look at), and which pieces shaders wrote that were not declared as written. The live check is `VICTORY_UPCOPY_CHECK=1` (`host/upcheck.rs`) |
-| `--flow <lists>` | what the dispatches (`--flow-draws`: draws too) have bound: pipeline, root arguments, heap slots their constants lead to; no device is made |
-| `--images <folder>` | runs the frame once and saves the textures its shaders write (or `--texture <id>[.<sub>]`, repeatable) as pictures, with least, mean and greatest values; `--raw`: the values too; of a buffer named, its bytes |
-| `--until <list>:<command>` | nothing but barriers after that command |
-| `--dump <text>` | the DXIL of the pipelines named, in `shaders` |
+| `--wait-all` / `--wait-lists` | 每条命令后加完整等待 / 每个列表单独发出并等待：如果画面仍有差异，说明缺的不是等待 |
+| `--diverge [次数]` | 把每个列表从完全相同的内存出发跑这么多次，找出第一批使其内存出现差异的命令，并说明差在哪（同样的值换了顺序：发放的位置）；内容写到捕获目录的 `diverge` 里 |
+| `--diverge-picture [次数]` | 从每个列表起，把余下的从同一份内存跑这么多次：画面从哪里开始一致，说明之前的东西起决定作用。`--lists 76 --commands 0..900 --step 8` 深入某一个列表 |
+| `--diverge 10 --lists 76 --draws <文本>` | 把指定管线名的每个绘制单独跑这么多次：有几种结果，以及它读了什么 |
+| `--watch <id>:<偏移>:<字节>` | 哪些列表（配 `--lists` 时是命令）改动了这些字 |
+| `--slots <列表>:<命令>` | 它的常量指向的堆槽位 |
+| `--check-written` | 检查该帧改动的一切都被还原了 |
+| `--upcopies` | 把帧跑两次：列出显卡缓冲在 CPU 侧的副本带回了哪些「显卡持有另一个值」的字（两次运行中显卡都写成一样的那些才值得看），以及哪些着色器写了却没被声明为已写。在线版的检查是 `VICTORY_UPCOPY_CHECK=1`（`host/upcheck.rs`） |
+| `--flow <列表>` | dispatch（加 `--flow-draws` 则绘制也算）绑定了什么：管线、根参数、常量指向的堆槽位；不创建设备 |
+| `--images <文件夹>` | 把帧跑一遍，把着色器写入的贴图（或 `--texture <id>[.<sub>]`，可重复）存成图片，附最小、均值、最大值；`--raw` 连数值一起；对指定缓冲则存其字节 |
+| `--until <列表>:<命令>` | 该命令之后除屏障外什么都不做 |
+| `--dump <文本>` | 把指定管线的 DXIL 写进 `shaders` |
 
-The `--diverge` family runs the recorded copies without the merge.
+`--diverge` 系列跑录制的副本时不做合并。
 
-## Limits
+## 限制
 
-- Not recorded, but reported when used: reserved (tiled) resources, bundles,
-  ray tracing, render passes, enhanced barriers, predication, stream output,
-  `ClearUnorderedAccessView`, shading rate, newer creation methods
-  (`CreateCommittedResource1` and on).
-- Not kept: contents of multisampled textures, of textures in memory the CPU
-  sees, and of texture levels over 256 MB; resources of other queues' work.
-- Texture states come from the barriers seen. A resource that overlaps the
-  one last used (aliasing) is taken as without contents.
-- Addresses in memory are not rewritten: indirect arguments with addresses
-  (vertex buffers, root views) are reported, and would be wrong. Descriptors
-  and root arguments are.
-- Views replaced during the frame get a heap of their own per submission in
-  the replay (64 MB for two million views).
-- Upload heaps become custom write-combined ones in the replay, as the card
-  writes what the CPU wrote.
-- What the CPU changes in memory both see is taken before each submission, by
-  pages of 4 KiB, of what that submission reads of it (all of a buffer that a
-  descriptor names). Pages the card wrote there are part of it: they count as
-  copies, and set the card's own results to the recorded ones.
-- The card's clocks are the system's: other programs on the card change the
-  times.
+- 不录制、但用到时会报告：保留（平铺）资源、bundle、光追、render pass、增强屏障、predication、流输出、`ClearUnorderedAccessView`、着色率、较新的创建方法（`CreateCommittedResource1` 及以后）。
+- 不保存：多重采样贴图的内容、CPU 可见内存中贴图的内容、超过 256 MB 的贴图层级；其他队列工作的资源。
+- 贴图状态来自所见的屏障。与上次使用之物重叠的资源（别名）被视为无内容。
+- 内存中的地址不会被重写：带地址的间接参数（顶点缓冲、根视图）会被报告，并且会是错的。描述符和根参数会处理。
+- 帧进行中被替换的视图，在重放里每次提交给它们自己的堆（两百万个视图约 64 MB）。
+- 上传堆在重放里变成自定义的 write-combined，由显卡写入 CPU 写的内容。
+- CPU 对双方可见内存的改动，在每次提交前按 4 KiB 页采集，采集范围是该提交读取的部分（描述符指名的缓冲则整块）。显卡在那里写过的页也算在内：它们计为复制，并把显卡自己的结果设成录制值。
+- 显卡频率由系统决定：显卡上跑其他程序会改变时间。
 
-Tests: `cargo test -p victory-gpu --features diagnostics` (`tests/replay.rs`
-runs a small program and compares every byte; `VICTORY_TEST_D3D_DEBUG=1` adds
-the debug layer) and `tests/replay_big.rs` (`--ignored`).
+测试：`cargo test -p victory-gpu --features diagnostics`（`tests/replay.rs` 跑一个小程序并逐字节比对；`VICTORY_TEST_D3D_DEBUG=1` 加调试层）以及 `tests/replay_big.rs`（`--ignored`）。
+
+---
+
+**QQ 交流群：913918345**
