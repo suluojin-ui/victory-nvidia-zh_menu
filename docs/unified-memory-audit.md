@@ -1,1177 +1,535 @@
-# Audit: the road to a console-level experience (2026-11-28)
+# 审计：通往主机级体验的路（2026-11-28）
 
-An audit of this tree at `32ecacf`. Most of what it proposes is not built;
-section 8 says what the branch that carries this file has done of it, and
-section 10 what was run. Line numbers are of `32ecacf`. The branch was
-moved onto `923e38c`, 205 commits on, before it was sent; 10.4 says what
-was run again there. The target is the console's experience: the title's own 30 frames a second
-held without stalls at the Series X profile, a correct picture, and a PC of
-16 to 32 GB of RAM with a 12 to 16 GB card. 60 comes after that.
+对本树在 `32ecacf` 上的审计。它提出的多数东西尚未实现；第 8 节说明承载本文件的分支做了其中哪些，第 10 节说明跑了什么。行号都是 `32ecacf` 的。本分支在送出之前被挪到了 `923e38c`（向后 205 个提交），10.4 说明在那里又跑了什么。目标是主机的体验：游戏自身的每秒 30 帧在 Series X 档下不卡顿地守住、画面正确、PC 内存 16 到 32 GB、显卡 12 到 16 GB。60 帧在那之后再说。
 
-The question it started from was a five-point plan that circulates for
-upstream VIctory (lazy copy-back, asynchronous submission, tiled video
-memory, shaders without write marks, detiling on the card). Section 2 holds
-that plan against this tree. Section 3 is the long one: the console's one
-memory on a PC with two, which is where most of what is left to gain lies.
+它起于一个问题：上游 VIctory 流传着一份五点计划（延迟回拷、异步提交、平铺显存、不带写标记的着色器、显卡上去平铺）。第 2 节拿这份计划对照本树。第 3 节是最长的一节：主机的「一份内存」放到有两份内存的 PC 上——剩下能捞的收益大多在这里。
 
-## 0. Summary
+## 0. 概要
 
-**Where this tree stands.** It is not the 1 to 10 fps tree the plan
-describes. By its own measurements it renders 26 to 30 fps on an RTX 5070
-and about 35 fps on an RTX 5080 at 2560x1440 (`README.md`, `findings.md`).
-On the fast card the frame is bound by one CPU thread, the one that
-prepares submissions, with the card idle 8 to 9 ms of a 28 ms frame. What
-separates that from a console is the tail, not the median: frames of 70 to
-930 ms while pipelines compile and the world streams in, the cost of moving
-compared with standing, draws that are dropped, ray tracing that is off, and
-30 to 46 GB of committed memory.
+**本树处在什么位置。** 它不是那份计划描述的那种 1 到 10 帧的树。按它自己的测量，它在 RTX 5070 上以 2560x1440 跑出 26 到 30 帧，在 RTX 5080 上约 35 帧（`README.md`、`findings.md`）。在快卡上，一帧由一个 CPU 线程决定，就是准备提交的那个，28 ms 的一帧里显卡闲着 8 到 9 ms。把它和主机区分开的是尾巴，不是中位数：管线编译、世界流式载入时 70 到 930 ms 的帧、移动相比站立的成本、被丢弃的绘制、被关掉的光追，以及 30 到 46 GB 的提交内存。
 
-**The five-point plan against this tree.**
+**五点计划对照本树。**
 
-| Plan | In this tree | Verdict |
+| 计划 | 本树 | 判定 |
 |---|---|---|
-| 1. Lazy copy-back on a read fault | Not built. Three partial stand-ins exist: write-combined copies never come back, in-place buffers, structure-builder arenas | The one missing piece, but the two projects that built it did not get a faster frame from it alone (3.3) |
-| 2. No wait per submission | Built and on by default: flights, a relay thread that lands them, the present sent ahead | Done. Eight narrower waits remain (section 4) |
-| 3. Buffers in video memory, tiled resources | Buffers' copies in video memory: on by default. Reserved textures level by level: written, off, and probably unreachable through a defect (5.1) | Half done |
-| 4. Shaders without write marks | This tree never had them. It finds shader writes with a hash pass on the card | Does not apply |
-| 5. Detiling on the card | Written and tested, off, and it uses more memory than the CPU path, not less (5.2) | Needs work before it helps |
+| 1. 读故障时延迟回拷 | 未实现。有三个部分替代品：写合并副本永不回拷、就地缓冲、结构构建器的 arena | 唯一缺的那块，但做过它的两个项目单靠它并没有得到更快的帧（3.3） |
+| 2. 每次提交不等待 | 已实现且默认开：飞行、把它们落地的中继线程、提前发出的 present | 已做。仍剩八处更窄的等待（第 4 节） |
+| 3. 缓冲放进显存、平铺资源 | 缓冲在显存里的副本：默认开。逐级保留贴图：已写、关闭，且很可能因一个缺陷无法到达（5.1） | 一半 |
+| 4. 不带写标记的着色器 | 本树从来没有过。它用显卡上的哈希 pass 找着色器写入 | 不适用 |
+| 5. 显卡上去平铺 | 已写并测过，关闭，而且它比 CPU 路径占更多内存，不是更少（5.2） | 先得改，才有用 |
 
-**What to do, in order of evidence.** Each is taken up in the section named.
+**该做什么，按证据强弱排序。** 每一项都在所指的节里展开。
 
-1. Measure before building: a read watch, the refusal reasons of the card's
-   steps, a bus throughput bench on the host (3.6, step U0). Every design
-   choice below depends on three numbers nobody has for this tree.
-2. Make the layer's own readers read the card, not title memory (3.6, U1).
-   In the one count that exists, the title's code touches 2.5 to 5.5 % of the
-   pages shaders write; the layer's own reads touch 30 to 44 %. The layer is
-   its own worst reader.
-3. Lower the 500 ms a frame may wait for a pipeline, and stop retranslating
-   everything for a test's edit (section 7). These are the stalls a player
-   sees first.
-4. Fix the levels-on-demand short circuit and measure it (5.1): 2.2 to 3.0 GB
-   of video memory by its own account.
-5. Keep allocator trimming on in code, not only in the launchers
-   (section 6). The trim of spare chunks already has its floor here.
-6. Single-sided copies in card memory the CPU maps, for write-combined
-   memory and for windows (3.6, U3): removes the system-memory side of the
-   largest copies.
-7. Ownership by class, then by fault (3.6, U2): never land what the title
-   never reads; land on first touch only where the data from step 1 says it
-   pays.
-8. A second stage for the submitting thread (4.3): the only item that can
-   take 21 ms of preparing toward 10, and the riskiest.
-9. Present on the frame clock (4.4), for a locked 30 instead of an
-   unlocked 35.
+1. 先测量再动手：读监视、显卡步骤的拒绝原因、宿主上的总线吞吐测试（3.6，步骤 U0）。下面每个设计选择都取决于三个数字，而本树一个都没有。
+2. 让层自己的读者去读显卡，而不是游戏内存（3.6，U1）。在现有的唯一一次统计里，游戏代码触及着色器所写页面的 2.5 到 5.5 %；而层自己的读取触及 30 到 44 %。层自己是自己最糟的读者。
+3. 降低一帧为了管线可以等的那 500 ms，并且别再为一次测试时的改动重译一切（第 7 节）。这是玩家最先看到的卡顿。
+4. 修掉按需级别那条短路并测量它（5.1）：按它自己的说法是 2.2 到 3.0 GB 显存。
+5. 把分配器裁剪留在代码里，不只是启动器里（第 6 节）。备用块的裁剪在这里已经有它的底。
+6. 在 CPU 可映射的显存里做单边副本，用于写合并内存和窗口（3.6，U3）：去掉最大那些副本的系统内存那一侧。
+7. 先按类别、再按故障定归属（3.6，U2）：游戏从不读的永不落地；只在步骤 1 的数据说划算的地方首次触及才落地。
+8. 给提交线程加第二级流水（4.3）：唯一能把 21 ms 的 preparing 推向 10 的东西，也是风险最高的。
+9. 按时钟 present（4.4），换来锁定的 30 而不是松散的 35。
 
-**What this audit does not claim.** No frame rate is promised. The figures
-"45 to 60 fps on an RTX 3080 Ti, 80 to 120 on higher cards, in 16 GB" have
-no measurement behind them in this repository, upstream, or any fork read
-for this audit. The nearest evidence points the other way for the first of
-them: on a 12 GB card the copies that must stay in system memory cost the
-card tens of milliseconds a pass (`shadow.rs:180-187`).
+**这份审计不主张什么。** 不承诺帧率。「RTX 3080 Ti 上 45 到 60 帧、更高显卡 80 到 120 帧、16 GB 内」这些数字，在本仓库、上游、以及为这次审计读过的任何 fork 里都没有测量支撑。最接近的证据对第一条反而指向反面：在 12 GB 卡上，那些必须留在系统内存里的副本每 pass 要花显卡几十毫秒（`shadow.rs:180-187`）。
 
-## 1. Method and limits
+## 1. 方法与限制
 
-- **Read.** `crates/victory-gpu/src` (118,000 lines by `wc`), the parts of
-  `victory-hle`, `victory-shader` and `apps/victory` that bear on it, and
-  every file in `docs/`. Six parallel read passes by area, then the
-  findings that carry a recommendation were checked against the code by
-  hand. Statements below are from the code unless marked *inferred*.
-- **Built and run**, on Windows 11 26300, RTX 5080 16 GB (driver 617.42),
-  Rust 1.98.1: the workspace builds in 1 min 13 s; results are in
-  section 10.
-- **Not done: the title was not run.** There is no dump on this PC. Nothing
-  here is an in-game measurement of this audit's own; in-game figures are
-  quoted from this repository's documents and comments, or from upstream
-  threads, each with its source. Upstream figures are of other trees and
-  are marked so.
-- **`victory.exe` does not start on this PC.** Windows answers "An
-  Application Control policy has blocked this file" (error 4551) for the
-  built `victory.exe`, and for the test programs of `victory-loader` and
-  `xtask`. That is a security setting of the PC and was left alone. It
-  rules out `victory replay`, `victory upscaler-check` and the in-place
-  probe here until the program is allowed or signed.
-- **Reddit could not be read**: both the search tool and the browser refuse
-  the site. The outside sources are GitHub: Marvisak/VIctory issues and
-  pull requests 407, 1905, 2583, 2584, 3028, 3102, 3118, 3312, 3703, and the
-  READMEs and histories of fever308/victory-corgi and
-  readmet3xt-lab/foxhound.
+- **阅读。** `crates/victory-gpu/src`（`wc` 计 118,000 行）、`victory-hle`、`victory-shader` 和 `apps/victory` 中与之相关的部分，以及 `docs/` 里的每个文件。按区域做了六轮并行通读，然后逐条以手工方式把带建议的发现与代码核对。除标注*推断*的以外，下面的陈述都来自代码。
+- **构建并运行**，在 Windows 11 26300、RTX 5080 16 GB（驱动 617.42）、Rust 1.98.1 上：工作区构建耗时 1 分 13 秒；结果在第 10 节。
+- **未做：没有运行游戏。** 这台 PC 上没有游戏的可执行体。这里没有任何属于本次审计的实机测量；实机数字引自本仓库的文档与注释，或上游的讨论串，每处都带来源。上游数字属于别的树，已标注。
+- **`victory.exe` 在这台 PC 上无法启动。** 对构建出的 `victory.exe` 以及 `victory-loader` 和 `xtask` 的测试程序，Windows 回答 "An Application Control policy has blocked this file"（错误 4551）。这是这台 PC 的安全设置，未去改动。在程序被放行或签名之前，这里用不了 `victory replay`、`victory upscaler-check` 和就地探针。
+- **Reddit 读不到**：搜索工具和浏览器都被该站拒绝。外部来源都是 GitHub：Marvisak/VIctory 的 issue 与 pull request 407、1905、2583、2584、3028、3102、3118、3312、3703，以及 fever308/victory-corgi 和 readmet3xt-lab/foxhound 的 README 与历史。
 
-## 2. The plan's premises, checked
+## 2. 计划的前提，逐条核对
 
-The plan is upstream issue 3703, written against Marvisak's `main` at
-`63bcca4`. That is a different tree from this one, which stands on foxhound
-(`README.md`, "The base since 2026-11-26"). Three of its premises are true
-of upstream and not of this tree.
+这份计划是上游 issue 3703，针对 Marvisak 在 `63bcca4` 的 `main` 写成。那是与本树不同的树，本树站在 foxhound 上（`README.md`，「2026-11-26 起的基底」）。它的三条前提对上游成立，对本树不成立。
 
-**"`Host::execute` waits with `WaitForSingleObject(INFINITE)` after every
-submission."** Not on the path a player runs. `late_stage()`
-(`host.rs:2916-2931`) is 3 whenever the relay is on, and the relay is on
-unless the build is a test (`shadow.rs:989`). At stage 3 a submission is
-sent and joins a line of flights; a thread of its own lands each flight
-when the card has run it; the present's copy flies too
-(`host.rs:2864-3044`). The waits that still stop the submitting thread are
-listed in section 4. A reply on the plan's own thread, from an RTX 5080,
-says the same of a similar tree: "the per-submission wait isn't the limit
-any more. The submit thread stands idle for 0.3-3 ms a frame indoors"
-(3703, Ym1r1710).
+**「`Host::execute` 在每次提交之后用 `WaitForSingleObject(INFINITE)` 等待。」** 玩家跑的那条路径上没有。中转开着时 `late_stage()`（`host.rs:2916-2931`）就是 3，而除非是测试构建，中转总是开的（`shadow.rs:989`）。在第 3 级，一次提交发出后就并入一串飞行；有自己的线程在显卡跑完后把每个飞行落地；present 的副本也一起飞（`host.rs:2864-3044`）。仍会停住提交线程的那些等待列在第 4 节。该计划自己讨论串里一条来自 RTX 5080 的回复对类似的树说了同样的话：「每次提交的等待不再是限制。室内时提交线程一帧空转 0.3–3 ms」（3703，Ym1r1710）。
 
-`docs/findings.md:174` still says `VICTORY_LATE_WAIT` is off by default, and
-so do the comments at `host.rs:2974` and `shadow.rs:968`. They are stale
-(section 9).
+`docs/findings.md:174` 仍说 `VICTORY_LATE_WAIT` 默认关，`host.rs:2974` 和 `shadow.rs:968` 的注释也这么说。它们过期了（第 9 节）。
 
-**"Dirty-mark atomics are injected into shaders."** Upstream marks pages in
-a bitmap from inside translated shaders (pull request 2958 there). This
-tree does not. Nothing in `crates/victory-shader` emits write tracking; the
-only mention is a comment that names the idea as not built
-(`shadow.rs:3553`). Here a range is declared when a draw binds a writable
-view (`Shadow::gpu_writes`, `shadow.rs:3556`), and a compute pass of the
-layer's own hashes each 64 KiB piece of the card's copy and flags the
-pieces whose hash changed (`CARD_COMPARE`, `host.rs:2544-2623`). So there
-is nothing to delete, and no "30 to 50 % faster shaders" to collect.
-`findings.md:74-78` measured the shader-side levers that do exist at
-"nothing to 0.1 ms each".
+**「着色器里被注入了脏标记原子操作。」** 上游在翻译后的着色器内部按位图标记页面（那里的 pull request 2958）。本树不这么做。`crates/victory-shader` 里没有任何东西发出写跟踪；唯一的提及是一条注释，明说这个想法没有实现（`shadow.rs:3553`）。这里是在绘制绑定可写视图时声明区间（`Shadow::gpu_writes`，`shadow.rs:3556`），由层自己的一个计算 pass 对显卡副本的每个 64 KiB 片段做哈希、标出哈希变了的片段（`CARD_COMPARE`，`host.rs:2544-2623`）。所以没有东西可删，也没有「着色器快 30 到 50 %」可捡。`findings.md:74-78` 把确实存在的着色器侧杠杆量到「各自 0 到 0.1 ms」。
 
-What translated shaders do carry beyond the title's own work is listed in
-section 7; none of it is write tracking.
+翻译后的着色器确实带着的额外内容列在第 7 节；其中没有写跟踪。
 
-**"Most shadow buffers still live in system memory."** Partly. Every title
-buffer's copy starts in system memory (`shared_buffer`: a custom heap,
-write-back pages, pool L0, `host.rs:11083-11121`), and gets a second side
-in the card's memory when there is room (`card_for`, `shadow.rs:386-474`).
-`VICTORY_CARD_BUFFERS` is on by default and both launchers lower the floor
-to 64 KiB, "every title buffer" (`shadow.rs:242`). What stays in system
-memory is what does not fit the card's share (3.2), and the 4 MiB windows
-over title memory that is no buffer.
+**「多数阴影缓冲仍住在系统内存里。」** 部分成立。每个游戏缓冲的副本都从系统内存开始（`shared_buffer`：自建堆、写回页、池 L0，`host.rs:11083-11121`），有空间时在显存里再得一侧（`card_for`，`shadow.rs:386-474`）。`VICTORY_CARD_BUFFERS` 默认开，两个启动器都把门槛降到 64 KiB，「每个游戏缓冲」（`shadow.rs:242`）。仍留在系统内存的是装不进显卡份额的（3.2），以及盖在不是缓冲的游戏内存上的 4 MiB 窗口。
 
-**"The CPU detiles textures and commit reaches 33 GB."** True. Detiling on
-the card exists and is off (5.2). Commit is 30 to 32 GB on the 32 GB test
-PC (`windows-memory.md:56,84`) and 40 to 46 GB on the 64 GB one
-(`findings.md:95`), but textures' staging is one pool among seven
-(section 6).
+**「CPU 在去平铺贴图，提交量到 33 GB。」** 成立。显卡上去平铺存在且关闭（5.2）。在那台 32 GB 测试 PC 上提交量是 30 到 32 GB（`windows-memory.md:56,84`），在 64 GB 那台是 40 到 46 GB（`findings.md:95`），但贴图的暂存只是七个池中的一个（第 6 节）。
 
-## 3. Unified memory
+## 3. 统一内存
 
-### 3.1 The bridge, as it is
+### 3.1 桥，现状
 
-On the console the CPU and the graphics processor read and write the same
-bytes. Here title memory is Windows pages and the card sees host copies of
-them. `findings.md` names the four costs, and they are still the right
-frame: **noticing** what the title wrote, **noticing** what shaders wrote,
-**moving** both, and **waiting** until an order is safe.
+在主机上 CPU 与图形处理器读写同一批字节。这里游戏内存是 Windows 的页，显卡看到的只是它们的宿主副本。`findings.md` 点出四项成本，这个框架仍然正确：**发现**游戏写了什么、**发现**着色器写了什么、**搬运**两者，以及**等待**到某个顺序安全。
 
-*Noticing title writes.* Memory reserved by `XMemVirtualAlloc` is write
-watched (`xmem.rs:140-142`); one grouped `GetWriteWatch` per submission
-asks for the written pages (`watch.rs:318-370`), at "30-70 microseconds
-whatever the range" plus "some 1.4 microseconds each, and the title writes
-7,000 a frame" (`watch.rs:316`, `402-403`). Views of the title's physical
-pages cannot be watched; there each 64 KiB block a copy took is left
-read-only and the first write faults into `on_write` (`watch.rs:3166`),
-which opens every view of that page (`cover`, `open`, `watch.rs:2273`,
-`2455`). "321 to 1,017 blocks made read-only and 323 to 331 guard faults a
-frame" (`watch.rs:1740`).
+*发现游戏的写入。* 由 `XMemVirtualAlloc` 预留的内存被写监视（`xmem.rs:140-142`）；每次提交一次成组的 `GetWriteWatch` 询问被写过的页（`watch.rs:318-370`），代价是「无论区间多大 30–70 微秒」再加「每个约 1.4 微秒，而游戏一帧写 7,000 个」（`watch.rs:316`、`402-403`）。游戏物理页的视图无法被监视；那里是副本涉及的每个 64 KiB 块都被设为只读，第一次写就故障进 `on_write`（`watch.rs:3166`），由它打开该页的每个视图（`cover`、`open`，`watch.rs:2273`、`2455`）。「每帧 321 到 1,017 个块被设为只读、323 到 331 次守卫故障」（`watch.rs:1740`）。
 
-*Noticing shader writes.* For a copy with a card side: the hash pass above,
-one group of 64 threads a piece. For a copy in system memory only: a
-snapshot of the whole copy before the submission and a compare after it
-(`shadow.rs:3659`, `find_all`, `shadow.rs:1989`).
+*发现着色器的写入。* 对有显卡侧的副本：就是上面的哈希 pass，每次 64 线程一组。对只在系统内存里的副本：提交前对整个副本拍快照，提交后比较（`shadow.rs:3659`、`find_all`、`shadow.rs:1989`）。
 
-*Moving.* Up: changed runs are copied from title memory to the copy's CPU
-side, then again into memory of the submission's own (`host/send.rs:16-20`),
-from which the card copies. Down: flagged pieces are fetched with
-`CopyBufferRegion` on the copy queue (`relay_card_back`, `host.rs:5247`)
-and merged three ways, card now against card before against title
-(`safecopy::merge`, `safecopy.rs:238`), on up to four landing threads.
+*搬运。* 向上：变化的区段从游戏内存复制到副本的 CPU 侧，再复制进该提交自己的内存（`host/send.rs:16-20`），显卡从那里复制。向下：被标记的片段用复制队列上的 `CopyBufferRegion` 取回（`relay_card_back`，`host.rs:5247`），并做三方合并——显卡当前对显卡之前对游戏（`safecopy::merge`，`safecopy.rs:238`），最多用四个落地线程。
 
-*Waiting.* A step of the next submission that reads title memory a flight
-may still write waits for that flight to land (section 4).
+*等待。* 下一次提交中某个要读「飞行可能仍在写」的游戏内存的步骤，会等该飞行落地（第 4 节）。
 
-What it costs, each figure from the run it was measured in:
+它花多少，每个数字来自测它的那次运行：
 
-| Cost | Figure | Source |
+| 成本 | 数字 | 来源 |
 |---|---|---|
-| Landing, per frame | "some 1,500 pieces of 64 KiB, 98 MB" fetched; "16 MB a frame put as dwords" | `land.rs:5-7`, `findings.md:24` |
-| Landing on the RTX 5080 | copying back 5.2 ms, merging 1.6 ms, waiting 1.1 ms | `findings.md:215-217` |
-| Landing on the laptop 5070 Ti | copying back 57-85 ms | `findings.md:123` |
-| A settle for one small fill | 226-326 ms of a 400 ms frame | `findings.md:125` |
-| Asking the write watch | 5 ms of a 55 ms frame | `findings.md:17` |
-| Title bytes under shader writes | 4-7 ms | `findings.md:43` |
+| 落地，每帧 | 取回「约 1,500 个 64 KiB 片段，98 MB」；「每帧 16 MB 按 dword 写入」 | `land.rs:5-7`、`findings.md:24` |
+| RTX 5080 上的落地 | 回拷 5.2 ms、合并 1.6 ms、等待 1.1 ms | `findings.md:215-217` |
+| 5070 Ti 笔记本上的落地 | 回拷 57–85 ms | `findings.md:123` |
+| 为一次小小填充的 settle | 400 ms 一帧里的 226–326 ms | `findings.md:125` |
+| 询问写监视 | 55 ms 一帧里的 5 ms | `findings.md:17` |
+| 着色器写入之下的游戏字节 | 4–7 ms | `findings.md:43` |
 
-Two things stand out. The card fetches 98 MB to put 16: a piece is 64 KiB
-and one changed dword flags it. And the largest single wait on the slow
-machine is not the title reading shader output at all; it is the layer
-filling 0x20 bytes of upload memory from a heap that eleven skinning
-dispatches are declared to write across 174 MB
-(`findings.md:127-128`, `card_steps.rs:16-21`).
+两点突出。显卡取回 98 MB 只为写入 16：片段是 64 KiB，一个变化的 dword 就把它整个标上。而慢机器上最大的一次等待根本不是游戏在读着色器输出；是层从十一处蒙皮 dispatch 被声明为跨 174 MB 写入的堆里，填充 0x20 字节的上传内存（`findings.md:127-128`、`card_steps.rs:16-21`）。
 
-### 3.2 Where each byte lives today
+### 3.2 今天每个字节住在哪
 
-| Title memory | Host copy | Shaders read and write | CPU side | Shader writes come back |
+| 游戏内存 | 宿主副本 | 着色器读写 | CPU 侧 | 着色器写入怎么回来 |
 |---|---|---|---|---|
-| A buffer, room on the card | Two sides | Card memory | System memory, same size | Hash pass, fetch, merge |
-| A buffer, no room | One side | System memory, across the bus | The same buffer | Snapshot, compare, merge |
-| Write-combined, 1 MiB or more (launchers) | Two sides | Card memory | System memory | Never (`VICTORY_WC_NO_BACK`) |
-| Outside any buffer | A 4 MiB window, L0; a card side within 9 % of the budget | System memory mostly | The same buffer | Shaders write none |
-| Structure-builder arenas | 64 MiB title + 64 MiB L0 + 64 MiB card | Card memory | System memory | "stay on the card" (`memory.rs:45-48`) |
-| In place (`VICTORY_INPLACE`, off) | None: title memory opened as a heap | System memory, across the bus | Title memory itself | Nothing to move |
+| 一个缓冲，显卡上有空间 | 两侧 | 显存 | 系统内存，同样大小 | 哈希 pass、取回、合并 |
+| 一个缓冲，没空间 | 一侧 | 系统内存，跨总线 | 同一个缓冲 | 快照、比较、合并 |
+| 写合并，1 MiB 或更大（启动器） | 两侧 | 显存 | 系统内存 | 永不（`VICTORY_WC_NO_BACK`） |
+| 不在任何缓冲里 | 4 MiB 窗口、L0；预算 9 % 以内的显卡侧 | 多数在系统内存 | 同一个缓冲 | 着色器不写任何东西 |
+| 结构构建器 arena | 64 MiB 游戏 + 64 MiB L0 + 64 MiB 显卡 | 显存 | 系统内存 | 「留在显卡上」（`memory.rs:45-48`） |
+| 就地（`VICTORY_INPLACE`，关） | 无：游戏内存被当作堆打开 | 系统内存，跨总线 | 游戏内存本身 | 没什么要搬 |
 
-The card's share for buffers is set from the DXGI budget
-(`default_card_limits_mb`, `shadow.rs:193-207`): up to 12 GiB, copies of
-16 MiB and more within 18 % of the budget (512 to 2,048 MiB); 12 to 20 GiB,
-from 4 MiB within 2,048 MiB; 20 GiB and more, from 1 MiB within a quarter
-of the budget. The launchers' 64 KiB floor overrides the size floor, not
-the total.
+缓冲的显卡份额由 DXGI 预算决定（`default_card_limits_mb`，`shadow.rs:193-207`）：12 GiB 以下，16 MiB 及以上的副本、且在预算 18 % 以内（512 到 2,048 MiB）；12 到 20 GiB，4 MiB 起、2,048 MiB 以内；20 GiB 及以上，1 MiB 起、预算四分之一以内。启动器的 64 KiB 门槛覆盖的是尺寸下限，不是总量。
 
-Three properties of this table matter for everything after it.
+这张表的三个性质对后面所有内容都重要。
 
-- **A carded buffer is committed three times**: the title's pages, the CPU
-  side, and the card. On an RTX 4070 SUPER at one setting that was "592 MB
-  of copies on the card and 5.7 GB in the PC's memory" (`shadow.rs:183`).
-- **A refusal is for good**: "a copy turned down is not asked for again"
-  (`shadow.rs:291`). A buffer that met a full card at its first use stays on
-  the bus for the rest of the session, whatever is freed later.
-- **Reads across the bus are the cost that scales with the card.** The same
-  comment: with too small a share the 4070 SUPER's passes took "42, 32, 27,
-  22, 19 and 19 ms ... 3 fps"; with a larger one "0.19, 0.25 and 0.41 ms
-  ... 21-25 fps" (`shadow.rs:180-187`).
+- **上了显卡的缓冲被提交三次**：游戏的页、CPU 侧、以及显卡。在 RTX 4070 SUPER 上某个设置下是「显卡上 592 MB 副本、PC 内存里 5.7 GB」（`shadow.rs:183`）。
+- **拒绝是永久的**：「被拒的副本不会再被要求」（`shadow.rs:291`）。首次使用就撞上满卡的缓冲，之后整场都留在总线上，无论后来释放了什么。
+- **跨总线的读取是随显卡规模而变的成本。** 同一条注释：份额太小时 4070 SUPER 的 pass 花了「42、32、27、22、19 和 19 ms……3 帧」；份额更大时「0.19、0.25 和 0.41 ms……21–25 帧」（`shadow.rs:180-187`）。
 
-### 3.3 What the wider project has measured
+### 3.3 更大的项目测到了什么
 
-These are other trees and other machines. They are quoted because they are
-the only experiments on the questions this section has to answer.
+这些是别的树、别的机器。引用它们，是因为它们是关于本节必须回答的问题的唯一实验。
 
-**The bus.** Card reads from system memory against card reads from its own:
-about 13 against 71 GB/s on an RX 6600 XT (407, qntic); about 23 against
-720 GB/s on an RTX 5070 Ti (3102). The repository held no such figure;
-`host/bus.rs` now measures it, and on the RTX 5080 of this audit (10.2):
+**总线。** 显卡从系统内存读 对 从自身显存读：RX 6600 XT 上约 13 对 71 GB/s（407，qntic）；RTX 5070 Ti 上约 23 对 720 GB/s（3102）。本仓库此前没有这类数字；`host/bus.rs` 现在测它，在本次审计的 RTX 5080 上（10.2）：
 
-| Where the buffer lies | Shaders read | Shaders store | CPU copies in | CPU copies out |
+| 缓冲在哪 | 着色器读 | 着色器存 | CPU 拷入 | CPU 拷出 |
 |---|---|---|---|---|
-| The PC's memory (a host copy, pool L0) | 32 GB/s | 2.0 GB/s | 31 GB/s | 10 GB/s |
-| The card's memory | 932 GB/s | 300 GB/s | | |
-| Card memory the CPU maps (`GPU_UPLOAD`) | 937 GB/s | 301 GB/s | 32 GB/s | 0.09 GB/s |
+| PC 的内存（宿主副本、池 L0） | 32 GB/s | 2.0 GB/s | 31 GB/s | 10 GB/s |
+| 显存 | 932 GB/s | 300 GB/s | | |
+| CPU 可映射的显存（`GPU_UPLOAD`） | 937 GB/s | 301 GB/s | 32 GB/s | 0.09 GB/s |
 
-Three things follow, for this card. A shader's **store** into a copy in the
-PC's memory is 150 times slower than into the card's: a pass that writes
-16 MB there takes 8 ms for the stores alone. Card memory the CPU maps is,
-to shaders, the card's memory, and the CPU writes it as fast as it writes
-its own: for what the CPU only writes, the second side of a copy and the
-send between the two buy nothing (3.6, U3). And the CPU cannot read that
-mapping, at 90 MB/s: whatever comes back from it must be copied down by
-the card, as now.
+对这张卡可以得出三点。着色器**存**入 PC 内存里的副本，比存入显存慢 150 倍：一个在那里写 16 MB 的 pass，光存储就要 8 ms。CPU 可映射的显存对着色器而言就是显存，而 CPU 写它和写自己的内存一样快：对 CPU 只写的东西，副本的第二侧和两者之间的发送一无所获（3.6，U3）。而 CPU 读不了那处映射，只有 90 MB/s：从它回来的东西必须由显卡拷下来，跟现在一样。
 
-**In place loses to an image in video memory on a discrete card.** Pull
-request 3102 ran one synthetic submission of 200 dispatches over 320 MiB
-through the real copy paths: copies in system memory 58 to 74 ms, title
-memory in place 43.7 ms, copies in video memory 29 to 39 ms. Its author
-therefore leaves in place off on discrete cards and on by default only
-where the host really has one pool. A project that reads PS5 title memory
-in place found the same from the other side: the copies went away and the
-bus traffic became 49 of 106 ms of card time, until the read-mostly ranges
-were given copies in video memory (407, Astronaut10).
+**在独立显卡上，就地不如放在显存里的镜像。** Pull request 3102 通过真实的复制路径跑了 320 MiB 上 200 次 dispatch 的一次合成提交：复制进系统内存 58 到 74 ms，游戏内存就地 43.7 ms，复制进显存 29 到 39 ms。作者因此让就地模式在独立显卡上保持关闭，只在宿主真的只有一份内存时默认开。另一个就地读 PS5 游戏内存的项目从另一侧得到同样结论：副本没了，总线流量变成显卡时间 106 ms 里的 49 ms，直到把以读为主的区间也给了显存副本（407，Astronaut10）。
 
-**Video memory helps NVIDIA and not AMD.** 3102 again: on an RX 7900 XTX in
-the title, no gain (415 ms a frame against 431); written copies in video
-memory lowered card time and raised copy-back by as much. On an RTX 4090
-the same change took card time from about 0.5 s to about 0.15 s once
-upstream's write-mark bitmap was itself in video memory.
+**显存帮 NVIDIA，不帮 AMD。** 还是 3102：在游戏里跑 RX 7900 XTX，没有收益（一帧 415 ms 对 431）；写副本进显存降低了显卡时间，也等量抬高了回拷。在 RTX 4090 上，同一改动把显卡时间从约 0.5 s 降到约 0.15 s——这还是在把上游的写标记位图本身也放进显存之后。
 
-**Not all card time is the bridge.** Issue 3028, RTX 5070 Ti: ordinary
-draws of 45 to 120 ms each, and moving 5.2 GB of copies into video memory
-"does not change these numbers". Where a single draw takes 61 ms the cause
-is the translated shader or what it indexes, not where its buffers lie.
+**并非所有显卡时间都是桥。** Issue 3028，RTX 5070 Ti：普通绘制每个 45 到 120 ms，而把 5.2 GB 副本移进显存「这些数字没有变化」。某个绘制要 61 ms 的地方，原因是翻译后的着色器或它索引的东西，不是它的缓冲在哪。
 
-**Lazy copy-back, built twice.**
+**延迟回拷，做过两次。**
 
-- Pull request 3118 sealed marked pages no-access and brought each back at
-  its first touch. It was closed by its own author as a null result: 1.7
-  to 2.0 times the eager cost on a synthetic frame of 2,250 marked pages.
-  The reasons are instructive. Every page still armed was drained at the
-  next submission, so the copy was paid a frame late and not saved; each
-  page cost two protection changes, one `VirtualProtect` a page and not a
-  run; each title read added a fault and a 64 KiB service. The author's
-  conclusion: "the next submission would have to drop armed pages it is
-  about to overwrite instead of servicing all of them, which is a
-  different design".
-- fever308/victory-corgi carries `VICTORY_LAZY_BACK=1` with a batched fetch
-  on the copy queue. Its history is a list of what the idea runs into: a
-  self-deadlock in `merge_under_writes`, a deadlock with fills ahead, fence
-  stalls, a pin on the card's sent list. Its README gives no frame times.
+- Pull request 3118 把标记页封成不可访问，在首次触及时各自带回。作者自己以空结果关闭了它：在 2,250 个标记页的合成帧上，是急切成本的 1.7 到 2.0 倍。原因很有启发。每次提交时，所有仍被武装的页都会被排干，于是副本晚了一帧才付、一点没省；每个页要两次保护变更，而且是一页一次 `VirtualProtect`，不是一整段一次；每次游戏读取都加一次故障和一次 64 KiB 的服务。作者的结论：「下一次提交应当丢弃它即将覆盖的已武装页，而不是把它们全部服务掉，这是另一种设计」。
+- fever308/victory-corgi 带着 `VICTORY_LAZY_BACK=1`，在复制队列上做批量取回。它的历史就是一串这个想法撞上的东西：`merge_under_writes` 里的自死锁、与提前填充的死锁、围栏停顿、显卡已发送列表上的钉住。它的 README 没给帧时间。
 
-**How often the title reads what shaders wrote.** One count exists
-(2583, Fran-co-F: upstream main under Wine, one scene, about 2 fps). Copy-back
-ran as usual and the declared pages were then armed to record first
-touches:
+**游戏多久读一次着色器写的东西。** 有一次统计（2583，Fran-co-F：Wine 下的上游 main、一个场景、约 2 帧）。回拷照常进行，然后把声明页武装起来记录首次触及：
 
-- the title's code touches **2.5 to 5.5 %** of declared pages a frame
-  (about 65 of 1,900), more writes than reads, and three code sites make
-  half of them;
-- about a third of those touches are of neighbouring bytes in the same
-  64 KiB page, outside the declared range;
-- **the layer's own reads touch 30 to 44 %** of declared pages, almost all
-  through `copy_mapped`.
+- 游戏代码每帧触及声明页的 **2.5 到 5.5 %**（约 65 / 1,900），写多于读，而其中一半来自三处代码；
+- 这些触及里约三分之一是同一 64 KiB 页内的相邻字节，在声明区间之外；
+- **层自己的读取触及声明页的 30 到 44 %**，几乎全经由 `copy_mapped`。
 
-The other title's census (407, Astronaut10) found about 96 % of the card's
-stores overwritten before any CPU read.
+另一个游戏的普查（407，Astronaut10）发现约 96 % 的显卡存储在 CPU 读之前就被覆盖了。
 
-**What laziness can and cannot buy.** On an RTX 5080 with copy-back already
-on threads of its own: "about 36 MB a frame and roughly 30 ms of CPU on
-those threads. The submit thread waits on it only 1-2 ms a frame. So the
-lazy GPU_OWNED idea would mostly free CPU time on other cores, not frame
-time directly" (3703, Ym1r1710). The same machine is at 12 of 16 logical
-processors busy, and outdoors its frame is the list threads' time divided
-by eight, so freed processors are worth something, but through a second
-door.
+**懒惰能买什么、不能买什么。** 在一台回拷已经跑在自己线程上的 RTX 5080 上：「每帧约 36 MB、这些线程上约 30 ms 的 CPU。提交线程一帧只为它等 1–2 ms。所以 lazy GPU_OWNED 那个想法主要是把 CPU 时间还给别的核，不是直接给帧时间」（3703，Ym1r1710）。同一台机器 16 个逻辑处理器里有 12 个忙，户外时帧是列表线程时间除以八，所以还回来的处理器有价值，但要走第二道门。
 
-**Remaps are the unowned problem of in place.** Issue 1905: an import
-covers one committed run; a protection change inside it splits it; the
-other project re-imported about 1 GB with the card idle for a second. This
-title refreshes one 174 MB view about 20 times a frame.
+**重映射是就地模式无人负责的问题。** Issue 1905：一次导入覆盖一段已提交区间；在其内部做保护变更会把它切开；另一个项目以显卡闲置一秒为代价重新导入了约 1 GB。本游戏一帧刷新一个 174 MB 的视图约 20 次。
 
-### 3.4 The routes, compared
+### 3.4 几条路线，对比
 
-| Route | Removes | Costs | Evidence | Fits |
+| 路线 | 去掉什么 | 代价 | 证据 | 适用 |
 |---|---|---|---|---|
-| A. Title memory opened in place | Copies, snapshots, compares, landing for that memory | Every shader access crosses the bus; pages locked; the title cannot free or protect them (error 87); section pool is `SEC_RESERVE` and refused | 43.7 ms against 29 to 39 (3102) | Hosts with one pool; memory that would stay in system memory anyway |
-| B. An image in video memory, kept coherent | The bus on the card's side | Two or three copies; the bridge itself stays | The base of this tree; 3102; `shadow.rs:180-187` | Discrete NVIDIA cards with room |
-| C. One side, in card memory the CPU maps (`GPU_UPLOAD`) | The system-memory side and the send | CPU reads of it cross the bus a few bytes at a time; needs a resizable BAR and driver support | Written here (`VICTORY_WC_BAR`, `VICTORY_WINDOWS_BAR_MB`), both off, no result recorded | What the CPU writes and does not read |
-| D. One 4 GiB tiled buffer per window, tiles given as the title commits | Per-buffer copies and their bookkeeping | Tiled buffers cannot be mapped; uploads through a staging ring; aliasing needs tile sharing | Another layer's design, menus only on this title (407, itsRevela) | A rewrite, not a step |
-| E. Never bring back, or bring back on touch | Fetch, merge, their threads | Stale reads where the guess is wrong; faults where it is right | 3118 (null), 2583 (counts), `shadow.rs:2507` (near-black cutscenes) | By class first, by fault where measured |
+| A. 游戏内存就地打开 | 那份内存的副本、快照、比较、落地 | 每次着色器访问都跨总线；页被锁住；游戏无法释放或保护它们（错误 87）；区段池是 `SEC_RESERVE` 且被拒 | 43.7 ms 对 29–39（3102） | 只有一份内存的宿主；反正会留在系统内存的内存 |
+| B. 显存里的镜像，保持一致 | 显卡那一侧的总线 | 两到三份副本；桥本身还在 | 本树的基底；3102；`shadow.rs:180-187` | 有余量的独立 NVIDIA 卡 |
+| C. 单侧，放在 CPU 可映射的显存里（`GPU_UPLOAD`） | 系统内存那一侧和发送 | CPU 读它要跨总线、每次几个字节；需要可调整大小的 BAR 和驱动支持 | 这里已写（`VICTORY_WC_BAR`、`VICTORY_WINDOWS_BAR_MB`），都关，无结果记录 | CPU 写而不读的东西 |
+| D. 每个窗口一块 4 GiB 平铺缓冲，按游戏提交给 tile | 逐缓冲副本及其记账 | 平铺缓冲不能映射；上传要走暂存环；别名需要 tile 共享 | 另一层的设计，在本游戏只做过菜单（407，itsRevela） | 是重写，不是一步 |
+| E. 永不回拷，或触及才回拷 | 取回、合并及其线程 | 猜错的地方读到陈旧数据；猜对的地方出故障 | 3118（空）、2583（计数）、`shadow.rs:2507`（近黑的过场） | 先按类别，在测过的地方按故障 |
 
-No single route wins. A is right for hosts with one pool and wrong for the
-cards this fork is for. D discards what this tree has made work. The
-target that the measurements support for a discrete NVIDIA card is **B for
-what shaders read, C for what only the CPU writes, E for what comes back,
-and A only for what cannot leave system memory**, with the choice made per
-64 KiB block from data and not per buffer from a size threshold.
+没有哪一条路线全胜。A 适合只有一份内存的宿主，对这种 fork 面向的显卡是错的。D 抛弃了本树已经做工作的东西。测量对独立 NVIDIA 卡支持的目标是：**着色器读的用 B，只有 CPU 写的用 C，要回来的用 E，只有离不开系统内存的才用 A**，而且选择是按 64 KiB 块、依据数据来定，不是按缓冲、依据尺寸门槛。
 
-### 3.5 What stands in the way of lazy landing here
+### 3.5 在这里做延迟落地，挡着的是什么
 
-The fault handler is the place: `on_write` already takes read faults for
-views kept in the books alone (`watch.rs:3185-3195`) and for memory that
-came back (`watch.rs:2830`). A branch for owed blocks belongs right after
-the soft-view branch and before the exit for the layer's own copies
-(`watch.rs:3195-3200`). What a design has to answer, each from the code:
+故障处理器就是那个位置：`on_write` 已经为仅在账簿里的视图（`watch.rs:3185-3195`）和为回来的内存（`watch.rs:2830`）接收读故障。欠块的支路该放在软视图支路之后、层自己副本的退出之前（`watch.rs:3195-3200`）。设计必须回答的，每条都出自代码：
 
-1. **Our own reads fail instead of faulting.** `safecopy::copy` sends a
-   fault in title memory to its failing exit, so a reader of ours would see
-   an owed page as "not there" and take zeros. Every reader behind
-   `host::read`, `read_into`, `copy_mapped` and `read_there`
-   (`host.rs:9572`, `9525`, `9377`) needs the owed check first.
-2. **The kernel does not fault either.** Its accesses to a no-access page
-   fail with an error. Writes are hooked today (`kernel_writing`,
-   `watch.rs:2551`; `ReadFile`, `fread`, DirectStorage in
-   `files.rs:538,573` and `dstorage.rs:1606-1637`). Reads are not hooked at
-   all, because a read-only guard never needed it: `WriteFile` or a socket
-   send from an owed page would fail. The soft-views work lists the calls
-   and admits the gap: "Not covered: another call of the host's that the
-   title makes itself with such memory as an argument" (`xmem.rs:2281`).
-3. **One page, many addresses.** Every view of the page must be sealed
-   (`inplace::pages_of`, `inplace.rs:414`), new views hooked
-   (`views_mapped`, `watch.rs:2667`), and a remap "resets their protection"
-   (`watch.rs:13`). A page shown in more than 64 places is not guarded
-   together today (`MANY_VIEWS`, `watch.rs:2253`); such a page has no safe
-   lazy form and must land eagerly.
-4. **Private memory has no second view.** Landing into a view goes through
-   a view of the layer's own, beside the guards, with no protection change
-   (`VICTORY_LAND_BESIDE`, `land.rs:60`). Write-watched private memory has
-   no such second view (`inplace::beside` is for views,
-   `inplace.rs:580`), so a lazy landing there would open the page while
-   other title threads read it half landed. *Inferred:* keep it eager.
-5. **Protection changes are the known expensive thing.** "5,000 changes of
-   protection a frame ... the frame went from 105 to 140 ms"
-   (`land.rs:472-479`). Sealing 1,500 pieces a frame one by one would
-   repeat that. Runs must be sealed in one call, and a block must stay
-   sealed across frames to pay.
-6. **The merge needs a memory.** The compare stores the new hash, so a
-   piece is flagged once; an owed piece needs a bit that outlives the
-   landing it skipped. Its reference bytes must not advance, refreshes must
-   stay off it, and the runs sent up meanwhile, which `relay_fetched`
-   forgets (`host.rs:5494`), must be kept for it.
-7. **A fault may have to wait for the card.** Landing from the handler
-   means a fetch and a fence wait on a title thread, possibly for a flight
-   that has not run.
-8. **Mixed blocks thrash.** The title's own command memory shares the
-   174 MB heap that shaders write (`shadow.rs:3713`). A block both sides
-   write every frame would seal and fault every frame.
+1. **我们自己的读取是失败，而不是故障。** `safecopy::copy` 把游戏内存里的故障送到它的失败退出，所以我们自己的读者会把一个欠页看成「不存在」并取到零。`host::read`、`read_into`、`copy_mapped` 和 `read_there`（`host.rs:9572`、`9525`、`9377`）后面的每个读者都得先做欠检查。
+2. **内核也不故障。** 它对不可访问页的访问以错误失败。写今天被钩住了（`kernel_writing`，`watch.rs:2551`；`ReadFile`、`fread`、`files.rs:538,573` 和 `dstorage.rs:1606-1637` 里的 DirectStorage）。读完全没有钩，因为只读守卫从来不需要它：从欠页发出的 `WriteFile` 或 socket 发送会失败。软视图那份工作列出了这些调用并承认这个缺口：「未覆盖：宿主其他被游戏自己以这类内存为参数调用的东西」（`xmem.rs:2281`）。
+3. **一页，多个地址。** 该页的每个视图都必须被封（`inplace::pages_of`，`inplace.rs:414`）、新视图要被钩住（`views_mapped`，`watch.rs:2667`）、而重映射会「重置它们的保护」（`watch.rs:13`）。出现在 64 处以上的页今天不会被一起守卫（`MANY_VIEWS`，`watch.rs:2253`）；这样的页没有安全的懒惰形式，必须急切落地。
+4. **私有内存没有第二视图。** 落地进视图要经由层自己的一个视图、在守卫旁边、不做保护变更（`VICTORY_LAND_BESIDE`，`land.rs:60`）。被写监视的私有内存没有这样的第二视图（`inplace::beside` 是给视图的，`inplace.rs:580`），所以在那里做延迟落地，会在其他游戏线程读到半落地状态时打开该页。*推断：* 保持急切。
+5. **保护变更是已知的昂贵项。** 「一帧 5,000 次保护变更……帧从 105 变成 140 ms」（`land.rs:472-479`）。每帧逐个封 1,500 个片段会重演这个。必须一次调用封一整段，而且一个块必须跨帧保持封住才划算。
+6. **合并需要一个记忆。** 比较会存下新哈希，所以片段只被标记一次；欠着的片段需要一位，活得比它跳过的那次落地更久。它的参考字节不能推进，刷新必须对它关闭，而期间发上去的区段——`relay_fetched` 会忘掉它们（`host.rs:5494`）——必须为它保留。
+7. **一次故障可能得等显卡。** 从处理器里落地意味着在游戏线程上做取回和围栏等待，可能等一个还没跑的飞行。
+8. **混合块相打。** 游戏自己的命令内存与着色器写的 174 MB 堆共用（`shadow.rs:3713`）。两侧每帧都写的块会每帧被封又故障。
 
-Point 8 and the count in 3.3 say the same: block-granular laziness helps
-blocks that only the card writes and nobody reads, and those can be found
-without a fault at all.
+第 8 点和 3.3 的计数说的是同一件事：块粒度的懒惰只帮那些只有显卡写、没人读的块，而那些根本不用故障就能找出来。
 
-### 3.6 The route proposed for this tree
+### 3.6 为本树提出的路线
 
-Each step is a switch that is off until measured, in the house style, and
-each names how it is checked without the title.
+每一步都是一个测过才开的开关，按本仓库的风格，并且各自说明在没有游戏的情况下怎么验证。
 
-**U0. Measure three things.** Nothing below should be built before them.
+**U0. 测三样东西。** 在此之前什么都不该建。
 
-- *A read watch.* After a landing, sample landed blocks to no-access
-  (`Notes::flush`, `land.rs:537`, is where they are known); in `on_write`,
-  reopen and count by code address through the fault book, the title's
-  code apart from the layer's. This is the 2583 count for this tree, per
-  copy and per frame. `VICTORY_READ_WATCH` is named in `texback.rs:7` as if
-  it existed; it does not. Risk is low if ranges the kernel is known to
-  touch are left out. Check: tests in the style of `watch.rs` `mod tests`
-  and `land/tests.rs:259`.
-- *The refusal lines.* When a step is not done on the card the log already
-  says why ("; not done on the card: {why}", `host.rs:3468-3477`;
-  `card_steps.rs:1028`). `findings.md` reports the blocked fill and not the
-  reason. One run's log settles which gap to close first.
-- *The bus.* A bench that reads and writes one buffer from a compute pass
-  in each placement (system memory, card, card memory the CPU maps) and
-  prints GB/s and whether `GPUUploadHeapSupported` is set
-  (`host.rs:11155`). It is the number that sizes U3 and U4 on each card.
-  **Done:** `host/bus.rs`, an ignored test; its first result is the table
-  in 3.3.
+- *读监视。* 落地之后，把落地的块采样设为不可访问（`Notes::flush`，`land.rs:537`，就是它们被知道的地方）；在 `on_write` 里重新打开，并按代码地址经故障账簿计数，把游戏代码与层代码分开。这就是本树的 2583 计数，按副本、按帧。`texback.rs:7` 提到 `VICTORY_READ_WATCH` 就像它存在；它不存在。若把已知会被内核触及的区间排除，风险很低。验证：`watch.rs` 的 `mod tests` 与 `land/tests.rs:259` 那种风格的测试。
+- *拒绝行。* 某个步骤没在显卡上做时，日志已经说了原因（"; not done on the card: {why}"，`host.rs:3468-3477`；`card_steps.rs:1028`）。`findings.md` 报告了被阻塞的填充，却没报原因。一次运行的日志就能定下先补哪个缺口。
+- *总线。* 一个 bench，在每种摆放（系统内存、显存、CPU 可映射的显存）下由计算 pass 读写一个缓冲，打印 GB/s 以及是否设了 `GPUUploadHeapSupported`（`host.rs:11155`）。这是给每张卡上 U3 和 U4 定规模的数字。**已完成：** `host/bus.rs`，一个被忽略的测试；它的第一个结果就是 3.3 里的表。
 
-**U1. The layer's readers read the card.** This is where the frame time is.
-`VICTORY_CARD_STEPS` already does a fill or a copy on the card, behind the
-flights in their order, instead of on the CPU after a wait
-(`host/card_steps.rs:1-45`). It refuses, and the wait comes back, for:
+**U1. 层的读者去读显卡。** 帧时间就在这里。`VICTORY_CARD_STEPS` 已经在显卡上做填充或复制，按顺序排在飞行之后，而不是在 CPU 上等完之后做（`host/card_steps.rs:1-45`）。它在以下情况下拒绝，等待就回来了：
 
-- "a fill of memory the card cannot be given the bytes of": root constant
-  buffers that are not 256-aligned go through `fill_scratch`
-  (`host.rs:7774-7791`, `draw.rs:1139`);
-- "a texture reads it";
-- sources more than 4 MiB apart, more than 12,288 steps, pages not mapped,
-  two host copies (`card_steps.rs:362-453`, `834-894`).
+- 「显卡拿不到其字节的内存的一次填充」：不是 256 对齐的根常量缓冲走 `fill_scratch`（`host.rs:7774-7791`、`draw.rs:1139`）；
+- 「有贴图读它」；
+- 源相距超过 4 MiB、超过 12,288 步、页未映射、两个宿主副本（`card_steps.rs:362-453`、`834-894`）。
 
-Close them in the order U0's refusal lines give. Then extend the same idea
-to the other kinds `blocked_by` lists (`host.rs:3496-3565`): texture
-staging, planes, placed copies, and the descriptor reads. Table constants
-at 256-aligned addresses can view the copy directly as root views already
-do (`draw.rs:1130`); today they always fill (`draw.rs:4735-4746`).
-Risk: stale constants (`card_steps.rs:184-190`). Check: `plan` unit tests
-(`card_steps.rs:1065`), and the ignored
-`a_copy_behind_a_flight_reads_what_the_flight_wrote`.
+按 U0 拒绝行给出的顺序关掉它们。然后把这个想法扩展到 `blocked_by` 列出的其他种类（`host.rs:3496-3565`）：贴图暂存、平面、placed 副本，以及描述符读取。位于 256 对齐地址的表常量可以像根视图那样直接视图化副本（`draw.rs:1130`）；今天它们总是填充（`draw.rs:4735-4746`）。风险：陈旧的常量（`card_steps.rs:184-190`）。验证：`plan` 单元测试（`card_steps.rs:1065`），以及被忽略的 `a_copy_behind_a_flight_reads_what_the_flight_wrote`。
 
-**U2. Ownership by class, then by fault.** `VICTORY_WC_NO_BACK` is a class
-rule: what shaders write into write-combined memory stays on the card. It
-ships with a 1 MiB floor because without one "the 4070 SUPER's cutscenes
-went near black ... small results the title reads back, such as exposure,
-came back stale" (`shadow.rs:2507-2509`). U0's read watch turns that guess
-into a table: per copy, how many landed blocks the title read.
+**U2. 先按类别、再按故障定归属。** `VICTORY_WC_NO_BACK` 是一条类别规则：着色器写进写合并内存的东西留在显卡上。它带着 1 MiB 的门槛，因为没门槛时「4070 SUPER 的过场变得近黑……游戏回读的小结果，比如曝光，回来是陈旧的」（`shadow.rs:2507-2509`）。U0 的读监视把这个猜测变成一张表：每个副本，游戏读了多少落地块。
 
-- Copies with no title read in the sample: never land. Keep the rule's
-  known losses in view: a page the CPU writes goes up whole and takes back
-  what shaders wrote in it, and another copy of the same bytes does not see
-  them (`shadow.rs:2493-2499`).
-- Copies the title reads every frame: land eagerly, as now. These are the
-  read-back rings; faulting on them every frame is 3118's result.
-- What is left, and only section views: land on first touch, sealed in
-  runs, kept sealed across frames, and dropped unlanded when a later
-  flight's declaration covers the block whole. That last clause is the
-  design 3118's author said was missing.
+- 样本里游戏从不读的副本：永不落地。记住这条规则已知的损失：CPU 写的页会整体上传，并覆盖着色器在其中写的东西，而同一批字节的另一个副本看不到它们（`shadow.rs:2493-2499`）。
+- 游戏每帧都读的副本：像现在一样急切落地。这些是回读环；每帧在它们上面故障就是 3118 的结果。
+- 剩下的，且仅限区段视图：首次触及才落地、成段封住、跨帧保持封住，并在之后某个飞行的声明整体覆盖该块时丢弃不落地。最后这一条正是 3118 作者说缺的那部分。
 
-Risk: high for the third class (3.5); low for the first two. Check:
-`VICTORY_UPCOPY_CHECK` at rest (`host/upcheck.rs`), and an extension of
-`land/tests.rs:259`.
+风险：第三类高（3.5）；前两类低。验证：静止时的 `VICTORY_UPCOPY_CHECK`（`host/upcheck.rs`），以及 `land/tests.rs:259` 的扩展。
 
-**U3. One side for what the CPU only writes.** `VICTORY_WC_BAR=1` gives a
-write-combined buffer one copy in card memory the CPU maps: "no CPU's
-side, no send of what changed ... no hashes and no compare"
-(`shadow.rs:2521-2543`). `VICTORY_WINDOWS_BAR_MB` does the same for
-windows, of which "Shaders write none" (`shadow.rs:482`, `551`). Together
-they remove the system-memory side of the 2.2 and 3.2 GB write-combined
-regions (`shadow.rs:2486`) and of 3.3 GB of windows of which 1.6 GB was
-ever asked for (`shadow.rs:5654`). Both are written and off, with no result
-recorded. Needs a resizable BAR; competes with textures for the card. A
-fork enables the equivalent by default on NVIDIA and not on AMD (3102).
-Check: the ignored on-card tests; U0's bench says whether the host has the
-heap type.
+**U3. 给 CPU 只写的东西单侧。** `VICTORY_WC_BAR=1` 让写合并缓冲在 CPU 可映射的显存里有唯一一份副本：「没有 CPU 侧、不发送变化……没有哈希也没有比较」（`shadow.rs:2521-2543`）。`VICTORY_WINDOWS_BAR_MB` 对窗口做同样的事，而窗口「着色器不写任何东西」（`shadow.rs:482`、`551`）。两者合起来去掉 2.2 与 3.2 GB 写合并区域（`shadow.rs:2486`）的系统内存侧，以及 3.3 GB 窗口（其中 1.6 GB 曾被真正要求过，`shadow.rs:5654`）的系统内存侧。两者都已写、都关，无结果记录。需要可调整大小的 BAR；与贴图争显卡。有个 fork 在 NVIDIA 上默认开等效项，在 AMD 上不开（3102）。验证：被忽略的显卡上测试；U0 的 bench 说明宿主是否有这种堆类型。
 
-**U4. Promote and retry.** Let a refused copy ask again when room appears,
-and move a copy that many passes read from system memory to the card
-(`card_room_for`, `lookup`). A finer grid for windows and tails
-(`VICTORY_WINDOW_KB`, `VICTORY_WINDOW_TAILS`, `shadow.rs:5672`, `5702`):
-"782 windows ... 3,236 MB, 1,988 MB were ever copied" (`shadow.rs:5690`).
-Risk: contention with textures on a full card. Check: tests at
-`shadow.rs:6080-6207`.
+**U4. 提升与重试。** 让被拒的副本在有空间时再问一次，并把多个 pass 都读的副本从系统内存搬到显卡（`card_room_for`、`lookup`）。给窗口和尾巴更细的网格（`VICTORY_WINDOW_KB`、`VICTORY_WINDOW_TAILS`，`shadow.rs:5672`、`5702`）：「782 个窗口……3,236 MB，真正被复制过的 1,988 MB」（`shadow.rs:5690`）。风险：满卡时与贴图争。验证：`shadow.rs:6080-6207` 的测试。
 
-**U5. In place where it cannot lose.** Windows that stay in system memory
-today gain nothing from a copy; opened in place they lose the copy and its
-commit and read at the same speed (`VICTORY_INPLACE=1`, `loose`,
-`shadow.rs:5896`). Before that: the title's `VirtualFree` reaches
-`title_memory_freed` (`xmem.rs:2798`, `watch.rs:2962`), which does not tell
-`inplace` that the memory is going; only remaps do (`watch.rs:3023`). With
-a heap open on it the free fails with error 87 (`inplace.rs:33-36`). And
-in place on a host with one pool (3102's default there; 2584 proposes the
-Radeon 680M) wants a host check that this tree does not make: nothing reads
-`D3D12_FEATURE_ARCHITECTURE`. Check: the WARP tests at `inplace.rs:1445`,
-`1469`; the census.
+**U5. 在不会输的地方就地。** 今天留在系统内存的窗口从副本里什么也得不到；就地打开则失去副本及其提交，读取速度一样（`VICTORY_INPLACE=1`、`loose`，`shadow.rs:5896`）。在此之前：游戏的 `VirtualFree` 会到达 `title_memory_freed`（`xmem.rs:2798`、`watch.rs:2962`），而它不告诉 `inplace` 这块内存要走；只有重映射会（`watch.rs:3023`）。在它上面开着堆时，释放以错误 87 失败（`inplace.rs:33-36`）。而在只有一份内存的宿主上做就地（3102 在那里的默认；2584 提议 Radeon 680M），需要一个本树没有做的宿主检查：没有任何东西读 `D3D12_FEATURE_ARCHITECTURE`。验证：`inplace.rs:1445`、`1469` 的 WARP 测试；普查。
 
-**U6. Finer hashes.** 98 MB fetched for 16 MB put. A piece of 64 KiB with
-4 KiB sub-hashes would fetch what changed. It costs card time in a pass
-whose time is "the time of one piece however few its pieces are"
-(`host.rs:2659`), so it wants `victory replay --skip-hash-passes` as the
-judge. While there: both launchers set `VICTORY_RELAY_COPY=1`, and
-`host/torn.rs:9-13` describes a piece fetched on the copy queue keeping
-"the bytes from in between"; `VICTORY_FETCH_CHECK` is off. Either the
-check is cheap enough to be on ("3-4 ms for 96 MB", `torn.rs:33`) or the
-window should be argued closed in a comment.
+**U6. 更细的哈希。** 为写入 16 MB 取回 98 MB。64 KiB 的片段配 4 KiB 子哈希，就能只取回变化的部分。它要在那个「时间是『不管片段多少都是一片的时间』」的 pass 里花显卡时间（`host.rs:2659`），所以要拿 `victory replay --skip-hash-passes` 当裁判。顺手：两个启动器都设 `VICTORY_RELAY_COPY=1`，而 `host/torn.rs:9-13` 描述了在复制队列上取回的片段会保留「中间那些字节」；`VICTORY_FETCH_CHECK` 是关的。要么这项检查便宜到可以开着（「96 MB 用 3–4 ms」，`torn.rs:33`），要么就在注释里把这个窗口论证成关闭。
 
-**What is deliberately not proposed:** tiled buffers that mirror the
-console's page aliasing one to one. The runtime refuses tile mappings into
-heaps opened from title memory and removes the device (`inplace.rs:32`); a
-tiled buffer cannot be mapped; and this tree's own tiled path for textures
-has not yet run by default (5.1).
+**有意不提议的：** 一一对应主机页别名的平铺缓冲。运行时拒绝对从游戏内存打开的堆做 tile 映射并移除设备（`inplace.rs:32`）；平铺缓冲不能映射；而本树自己的贴图平铺路径还没默认跑过（5.1）。
 
-## 4. The submitting thread
+## 4. 提交线程
 
-On the RTX 5080 "the frame is the submitting thread's": preparing 20 to
-22 ms of a 26 to 29 ms frame (`findings.md:186-200`). Outdoors, on a
-similar tree, the list threads take over: 450 to 1,200 ms of translation
-on 8 threads, two thirds of it descriptor tables (3703, Ym1r1710).
+在 RTX 5080 上「一帧就是提交线程的」：26 到 29 ms 的一帧里 preparing 占 20 到 22 ms（`findings.md:186-200`）。户外、在类似的树上，则轮到列表线程：8 个线程上 450 到 1,200 ms 的翻译，其中三分之二是描述符表（3703，Ym1r1710）。
 
-### 4.1 Where it still waits
+### 4.1 它还在哪里等
 
-With the launchers' settings (stage 3, relay stage 2, the copy queue,
-card steps 2, thin lists):
+用启动器的设置（stage 3、中转 stage 2、复制队列、显卡步骤 2、薄列表）：
 
-| Wait | For | Trigger |
+| 等待 | 等什么 | 触发 |
 |---|---|---|
-| A step reads title memory flights may write | The flights that declared it | Card steps refused the step (`host.rs:6179-6188`) |
-| A title copy done by code of ours | Everything in the air | `Step::Run` (`host.rs:3550`, `6190`) |
-| A refresh under flights' writes | Declaring flights, three tries, then everything | Memory not watched, or more than 4,096 runs (`host.rs:6098-6113`, `3614`) |
-| 256 host lists in the air | Until fewer | `VICTORY_LATE_WAIT_LISTS` (`host.rs:5867`) |
-| The sweep of idle objects | Everything, every 1.5 s | `host.rs:6243` |
-| A wait for a memory value | Everything | `settle_now(WHY_VALUE)` (`host.rs:3731-3736`) |
-| The heaps' records | One thread's round, 2.7 to 5.8 ms a frame | `host.rs:6395`, `heap_marks.rs:8` |
-| Dynamic descriptor slots run out | Everything | `draw.rs:2243`, `2317`, `4652` |
+| 某步骤要读飞行可能写的游戏内存 | 声明它的那些飞行 | 显卡步骤拒绝了该步骤（`host.rs:6179-6188`） |
+| 由我们代码做的一次游戏拷贝 | 空中的一切 | `Step::Run`（`host.rs:3550`、`6190`） |
+| 飞行写入之下的刷新 | 声明的飞行，试三次，然后是一切 | 内存未被监视，或超过 4,096 段（`host.rs:6098-6113`、`3614`） |
+| 空中 256 个宿主列表 | 直到更少 | `VICTORY_LATE_WAIT_LISTS`（`host.rs:5867`） |
+| 空闲对象的清扫 | 一切，每 1.5 s | `host.rs:6243` |
+| 等某个内存值 | 一切 | `settle_now(WHY_VALUE)`（`host.rs:3731-3736`） |
+| 堆的记录 | 一个线程的一轮，每帧 2.7 到 5.8 ms | `host.rs:6395`、`heap_marks.rs:8` |
+| 动态描述符槽位用尽 | 一切 | `draw.rs:2243`、`2317`、`4652` |
 
-Flights run in order on one queue. Waiting for an early flight of the
-newest frame is, in effect, waiting for the card's whole backlog
-(*inferred*), which is why the first row dominates the slow machine.
+飞行在一个队列上按顺序跑。等最新一帧的早期飞行，实际上是等显卡的整个积压（*推断*），这就是为什么第一行支配着慢机器。
 
-### 4.2 What serialises two frames
+### 4.2 什么把两帧串行化了
 
-- One lock from preparation to send: "One submission at a time from
-  preparation to copy-back" (`host.rs:6131`). `relay_wait` sleeps holding it
-  (`host.rs:3969`).
-- One thread serves the line of submissions, with a 1 ms poll
-  (`queue/behind.rs:314`, `278`).
-- One relay thread and one fetch. It takes everything landable in one
-  batch and rebuilds the list of written ranges only after the whole batch
-  (`host.rs:4056-4062`, `5614-5625`), so whoever waits for the first flight
-  waits for the batch (*inferred*).
-- `QUEUE_ORDER` held from the taking of dirty ranges until their list is on
-  the queue, and around a fetch (`host.rs:4891-5042`, `5402-5405`).
-- One present ahead: `VICTORY_SUBMIT_FRAMES` is 1
-  (`queue/behind.rs:738`).
+- 从准备到发送的一把锁：「从准备到回拷，一次一个提交」（`host.rs:6131`）。`relay_wait` 拿着它睡（`host.rs:3969`）。
+- 一个线程服务提交队列，1 ms 轮询（`queue/behind.rs:314`、`278`）。
+- 一个中继线程、一次取回。它一批取走所有可落地的，并且只在整批之后重建已写区间列表（`host.rs:4056-4062`、`5614-5625`），所以等第一个飞行的人实际上在等整批（*推断*）。
+- `QUEUE_ORDER` 从取脏区间一直持到它们的列表上了队列，还包住一次取回（`host.rs:4891-5042`、`5402-5405`）。
+- 只提前一个 present：`VICTORY_SUBMIT_FRAMES` 是 1（`queue/behind.rs:738`）。
 
-### 4.3 Candidates
+### 4.3 候选
 
-1. **Close the card steps' gaps** (3.6, U1). The first row of the table.
-2. **Sweep without a settle.** `let_go_idle` already requires that only the
-   table holds a copy (`shadow.rs:3340-3346`); if flights hold references
-   the stop every 1.5 s is not needed for buffers (*inferred*; textures'
-   and resources' sweeps were not audited for it). Check: `refresh_tests`
-   (`host.rs:11589`).
-3. **Value waits for declaring flights only**, as reads do. Low risk.
-   Check: a unit test on `late_met_known`; the lane tests
-   (`queue/behind.rs:970`).
-4. **Land in smaller batches when someone waits** (`relay_worker`,
-   `host.rs:4056`). Trades fetch round trips for latency. Check: `landable`
-   tests.
-5. **Summaries per list, made when the list closes.** Every submission
-   walks all its steps five or six times (`blocked_by`, `copy_spans`,
-   `refresh_front`, `run_deferred`, `declared_writes`, `joinable`): "20,000
-   refreshes of some 4,500 copies" (`host.rs:3582`), "5.8 to 18.5 ms of
-   planning" (`watch.rs:561`). The spans, write ranges, fill sources and a
-   has-copy flag can be made once on the list threads. Low to medium risk.
-   Check: `written_spans_tests` (`host.rs:8880`) and equivalence tests.
-6. **A second stage.** Split `Host::submit` after the bytes are taken
-   (`send::take`): the recording of the layer's own list, the wait for the
-   heap round, `ExecuteCommandLists`, the noting of the flight and the
-   reset of landed lists go to a second thread, while the first begins the
-   next submission. `findings.md` names this as what is next. It is blocked
-   by `PREPARED`, `CARD_WORK` and the lock (`shadow.rs:992`, `host.rs:2526`)
-   and is the highest risk in this audit. It should follow items 1 to 5,
-   which shrink what has to be split.
-7. **Fewer fork-joins.** Refreshes, fills, textures and snapshots each wake
-   the wide pool; "2 to 4 ms a frame of 'woken, not running yet'"
-   (`shadow.rs:1672`). The launcher sets `VICTORY_PASSES_HOT=1`; the relay's
-   merges share the same pool (`shadow.rs:1831`) and could have their own.
-   Check: the ignored `pass_overhead` and `frame_of_refreshes`.
-8. **Per draw, on the list threads:** vertex and index buffer binds, root
-   constants and root views are not filtered for repeats
-   (`draw.rs:1819-1834`, `2024-2029`, `2119-2126`); each draw hashes its
-   table's records and allocates a vector (`draw.rs:4564-4600`). With two
-   thirds of outdoor translation in descriptor tables, this is the list
-   threads' first lever.
+1. **补上显卡步骤的缺口**（3.6，U1）。表的第一行。
+2. **不用 settle 的清扫。** `let_go_idle` 已经要求只有表持有副本（`shadow.rs:3340-3346`）；如果飞行持有引用，对缓冲就不需要每 1.5 s 的那次停（*推断*；贴图和资源的清扫未就此审计）。验证：`refresh_tests`（`host.rs:11589`）。
+3. **值等待只等声明的飞行**，就像读那样。低风险。验证：针对 `late_met_known` 的单元测试；通道测试（`queue/behind.rs:970`）。
+4. **有人等的时候按更小的批落地**（`relay_worker`，`host.rs:4056`）。用取回的往返换延迟。验证：`landable` 测试。
+5. **每个列表在关闭时生成摘要。** 每次提交都要把它的步骤走五六遍（`blocked_by`、`copy_spans`、`refresh_front`、`run_deferred`、`declared_writes`、`joinable`）：「约 4,500 个副本的 20,000 次刷新」（`host.rs:3582`），「5.8 到 18.5 ms 的规划」（`watch.rs:561`）。区段、写区间、填充源和一个「有副本」标志可以在列表线程上做一次。低到中风险。验证：`written_spans_tests`（`host.rs:8880`）与等价性测试。
+6. **第二级流水。** 在字节取走之后（`send::take`）把 `Host::submit` 切开：层自己列表的记录、等堆的那一轮、`ExecuteCommandLists`、飞行的记账和落地列表的重置交给第二个线程，而第一个开始下一次提交。`findings.md` 把这列为下一步。它被 `PREPARED`、`CARD_WORK` 和那把锁挡住（`shadow.rs:992`、`host.rs:2526`），是本次审计里风险最高的。应当排在第 1 到 5 项之后，那几项会缩小需要切分的东西。
+7. **更少的 fork-join。** 刷新、填充、贴图和快照各自唤醒宽线程池：「每帧 2 到 4 ms 的『已唤醒、还没跑』」（`shadow.rs:1672`）。启动器设 `VICTORY_PASSES_HOT=1`；中继的合并共用同一个池（`shadow.rs:1831`），可以有自己一个。验证：被忽略的 `pass_overhead` 和 `frame_of_refreshes`。
+8. **逐绘制、在列表线程上：** 顶点和索引缓冲绑定、根常量和根视图没有做重复过滤（`draw.rs:1819-1834`、`2024-2029`、`2119-2126`）；每个绘制都要对它表的记录做哈希并分配一个 vector（`draw.rs:4564-4600`）。户外翻译三分之二在描述符表里，这是列表线程的第一根杠杆。
 
-No test drives `Host::submit` end to end. `victory replay` sends recorded
-host lists and times the card; it does not prepare anything
-(`docs/replay.md:44-47`). A bench on the software adapter with
-`Shadow::unbacked` and `host.new_list()`, reading the split counters
-(`host.rs:8493`), would be the first tool that can judge items 5 to 7
-without the title (*inferred*).
+没有任何测试端到端驱动 `Host::submit`。`victory replay` 发送录好的宿主列表并给显卡计时；它不准备任何东西（`docs/replay.md:44-47`）。一个用 `Shadow::unbacked` 和 `host.new_list()` 在软件适配器上的 bench，读那些切分计数器（`host.rs:8493`），会是第一个能在没有游戏的情况下裁判第 5 到 7 项的工具（*推断*）。
 
-### 4.4 Pacing
+### 4.4 节拍
 
-The frame clock runs free and paces the title's thread (`frame.rs:9-10`);
-the host `Present(0, ALLOW_TEARING)` happens whenever the line reaches it
-(`host.rs:10743`). Jitter in preparing therefore reaches the screen even
-when the average is over 30. For a locked 30: present on the clock, and
-cap flights by frames, not lists (*inferred* from the code; not measured).
-Check: `frame.rs` tests; `VICTORY_TIMER_LOG=1`.
+帧时钟自由运行并给游戏线程定节拍（`frame.rs:9-10`）；宿主的 `Present(0, ALLOW_TEARING)` 在队列轮到它时发生（`host.rs:10743`）。所以 preparing 的抖动即使平均值超过 30 也会上屏。要锁 30：按时钟 present，并按帧而不是按列表给飞行设上限（*推断*自代码；未测量）。验证：`frame.rs` 测试；`VICTORY_TIMER_LOG=1`。
 
-## 5. Textures and video memory
+## 5. 贴图与显存
 
-### 5.1 Levels on demand is probably switched off by another switch
+### 5.1 按需级别很可能被另一个开关关掉了
 
-`VICTORY_LEVELS_ON_DEMAND=1` makes a streamed texture a reserved resource
-that takes tiles only for the levels the title holds. Its own account:
-"2.2 to 3.0 GB of 4.3 to 5.5 GB of host copies in levels whose title memory
-was not mapped" (`tiles.rs:10-14`).
+`VICTORY_LEVELS_ON_DEMAND=1` 让流式贴图变成保留资源，只为游戏持有的那些级别取 tile。它自己的说法：「4.3 到 5.5 GB 宿主副本里，2.2 到 3.0 GB 处于游戏内存未被映射的级别」（`tiles.rs:10-14`）。
 
-`host_texture_as(.., reserved = true)` tries the texture pool first and
-returns a placed texture from a 64 MiB block if the pool gives one
-(`resource.rs:3056-3073`). The reserved branch is below that
-(`resource.rs:3075-3089`) and is not reached. `Tiled::make` then asks
-`GetResourceTiling` of a texture that is not reserved, gets no tiles, and
-the caller falls back to "both or neither" (`resource.rs:1743-1752`). The
-pool is on by default (`pool.rs:88-91`) and the launcher sets it.
+`host_texture_as(.., reserved = true)` 先试贴图池，如果池给了就从 64 MiB 块里返回一个 placed 贴图（`resource.rs:3056-3073`）。保留那条支路在它下面（`resource.rs:3075-3089`），到不了。然后 `Tiled::make` 对一个并非保留的贴图问 `GetResourceTiling`，拿不到 tile，调用者退回「全有或全无」（`resource.rs:1743-1752`）。池是默认开的（`pool.rs:88-91`），启动器也设它。
 
-So with the pool on, the switch is likely without effect for every texture
-the pool can place. This was found by reading and has not been shown by a
-run: the on-card test builds its own reserved textures (`Rig::reserved`)
-and does not go through `hosted`. The launcher sets the switch to 0 with
-the comment "levels not on demand (sharp)", and `README-fxceless.md` says
-both that it "ran on the card for the first time" and that "it has not run
-on a card yet" (lines 68-71 against 104).
+所以在池开着的情况下，这个开关对池能放置的每一个贴图很可能都没效果。这是靠阅读发现的，还没有运行证明：显卡上的测试自建保留贴图（`Rig::reserved`），不走 `hosted`。启动器把这个开关设为 0，注释是「levels not on demand (sharp)」，而 `README-fxceless.md` 既说它「首次在显卡上跑过」，又说它「还没在显卡上跑过」（68-71 行 对 104 行）。
 
-**Shown and fixed.** A test asks for a BC7 1024x1024 texture without
-memory of its own and has `Tiled::make` cut it
-(`a_texture_asked_for_without_memory_is_not_cut_from_a_block`,
-`resource.rs`). On the RTX 5080 it failed before the change, "one placed in
-a block has none", and passes with `!reserved` on the pool branch. So the
-switch has in fact never taken effect in a run with the pool on, and what
-`VICTORY_LEVELS_ON_DEMAND=1` does in the title is now, for the first time,
-there to be measured: the launchers still set it to 0. Check on the card:
-`cargo test -p victory-gpu --release -- --ignored levels_on_demand
---nocapture` with `VICTORY_TILES_TEST_CARD=1`, which wants the D3D12 debug
-layer.
+**已复现并修好。** 一个测试要求一个 BC7 1024x1024 贴图但没有它自己的内存，并让 `Tiled::make` 去切它（`a_texture_asked_for_without_memory_is_not_cut_from_a_block`，`resource.rs`）。在 RTX 5080 上它在改动前失败，「放进块里的那个什么也没有」，在池支路上带 `!reserved` 后通过。所以这个开关在池开着的运行里事实上从未生效，而 `VICTORY_LEVELS_ON_DEMAND=1` 在游戏里做什么，现在才第一次有待测量：启动器仍把它设为 0。在显卡上验证：`cargo test -p victory-gpu --release -- --ignored levels_on_demand --nocapture`，配 `VICTORY_TILES_TEST_CARD=1`，这需要 D3D12 调试层。
 
-### 5.2 Detiling on the card does not save memory yet
+### 5.2 显卡上去平铺目前还不省内存
 
-`VICTORY_GPU_DETILE=1` moves the address arithmetic to a compute pass and
-is exact against the CPU on the software adapter
-(`the_card_detiles_as_the_cpu_does`, `gpudetile.rs:598`). As written:
+`VICTORY_GPU_DETILE=1` 把地址运算搬到计算 pass，在软件适配器上与 CPU 结果一致（`the_card_detiles_as_the_cpu_does`，`gpudetile.rs:598`）。按现在的写法：
 
-- The PC still asks the watch, reads, hashes and makes "one plain copy"
-  (`gpudetile.rs:11-13`).
-- Memory goes up: the raw staging is the layout's size plus mask and
-  tables and is never pooled (`texture.rs:2399`), and a device-local buffer
-  rounded up to a power of two is added (`gpudetile.rs:135-152`).
-- It covers only stagings that start at level 0 (`texture.rs:2381`), so the
-  streamed textures that hold a few levels stay on the CPU, and it is shut
-  out of the uploads sent ahead (`texture/ahead.rs:128`).
+- PC 仍然询问监视、读取、哈希，并做「一份普通副本」（`gpudetile.rs:11-13`）。
+- 内存反而上升：原始暂存是布局大小加掩码和表，而且从不池化（`texture.rs:2399`），另外还加了一个向上取整到 2 的幂的设备本地缓冲（`gpudetile.rs:135-152`）。
+- 它只覆盖从 0 级开始的暂存（`texture.rs:2381`），所以只持几级的流式贴图仍留在 CPU 上，而且它被排除在提前发送的上传之外（`texture/ahead.rs:128`）。
 
-The plan's fifth point, "drops RAM from 33 to 14-16 GB", is not what this
-code does. To become that it needs pooled or transient buffers, stagings
-that start above level 0, and a place in the uploads ahead.
+计划的第五点「把内存从 33 降到 14–16 GB」不是这段代码做的事。要变成那样，它需要池化或瞬态缓冲、从 0 级以上开始的暂存，以及在提前上传里有个位置。
 
-### 5.3 The staging buffers are the textures' memory cost
+### 5.3 暂存缓冲才是贴图的内存成本
 
-A staging buffer is system memory the size of the texture, kept after the
-upload "so that an unchanged texture is not uploaded again"
-(`texture.rs:601-606`): "2,246 of them, 2.1 GB, at the end of run 24";
-"run crash-1 held 5.2 GB" of staging blocks (`pool.rs:35-36`). They are let
-go after 2 to 10 s on a PC of 32 GB or less and after 300 s above
-(`host.rs:386-399`). The digest that says "unchanged" already lives apart
-from the bytes, so a staging could be dropped after a clean upload and
-made again on a write. Check: the ignored `allocation_costs`
-(`texture.rs:2658`).
+暂存缓冲是与贴图同尺寸的系统内存，在上传后保留，「好让没变的贴图不必再上传一次」（`texture.rs:601-606`）：「第 24 次运行结束时 2,246 个，2.1 GB」；「crash-1 那次持有 5.2 GB」暂存块（`pool.rs:35-36`）。在 32 GB 及以下的 PC 上 2 到 10 秒后放掉，以上则 300 秒（`host.rs:386-399`）。说「没变」的摘要本来就住在字节之外，所以暂存可以在一次干净上传后丢掉、在写入时重建。验证：被忽略的 `allocation_costs`（`texture.rs:2658`）。
 
-And "a change detiles the whole texture, not the pages written"
-(`texture.rs:13`), although `watch::writes` returns the pages. Per-level or
-per-page detile is the streaming stall's lever: "3,000 uploads a second,
-every one through a staging buffer made for it and detiled whole"
-(`draw.rs:5962-5964`).
+而且「一次变化会去平铺整个贴图，不是写过的那些页」（`texture.rs:13`），尽管 `watch::writes` 会返回这些页。按级或按页去平铺是流式卡顿的杠杆：「每秒 3,000 次上传，每一次都经一个为它而建的暂存缓冲、并整体去平铺」（`draw.rs:5962-5964`）。
 
-### 5.4 A full card
+### 5.4 满卡
 
-Past its line the texture gate holds new copies back and the player sees
-"black faces, the phone's screen empty" (`resource.rs:1999-2000`), "2-3
-minutes of black surfaces" (`draw.rs:3184`). Render targets are "made with
-no room test" (`resource.rs:1903`), and over budget "the system moves the
-card's memory into the PC's, which ended runs 20 and 24"
-(`resource.rs:1862`). There is no `Evict`, no `SetResidencyPriority` and no
-`SetVideoMemoryReservation` anywhere in the crate; `residency.rs` is about
-the PC's memory. Tiles of a reserved texture are never taken back while its
-copy lives (`tiles.rs:41`).
+越过它的界线，贴图闸门会拦住新副本，玩家看到「黑脸、手机屏幕是空的」（`resource.rs:1999-2000`）、「2–3 分钟的黑面」（`draw.rs:3184`）。渲染目标是「不做空间检查就建」（`resource.rs:1903`），超预算时「系统把显存搬到 PC 内存，这终结了第 20 和第 24 次运行」（`resource.rs:1862`）。这个 crate 里没有任何 `Evict`、没有 `SetResidencyPriority`、没有 `SetVideoMemoryReservation`；`residency.rs` 讲的是 PC 内存。保留贴图的 tile 在其副本存活期间从不被收回（`tiles.rs:41`）。
 
-Other copies a console does not make: a depth target with unordered access
-has a colour twin copied whole, "not the mips and slices written", and
-"every depth target bound for a draw counts as written"
-(`resource.rs:348`, `host.rs:7301`); a view in another format over a texture
-the card writes gets a second texture and a copy of every level per use
-(`texture.rs:205-239`).
+主机不会做的其他副本：带无序访问的深度目标有一个整体复制的颜色孪生，「不是写过的那些 mip 和 slice」，而且「每个为绘制绑定的深度目标都算被写过」（`resource.rs:348`、`host.rs:7301`）；在显卡所写贴图上的另一种格式视图，会得到一个第二贴图，并在每次使用时复制每一级（`texture.rs:205-239`）。
 
-## 6. The PC's memory
+## 6. PC 的内存
 
-Commit, by pool:
+提交量，按池：
 
-| Pool | Size | Given back |
+| 池 | 大小 | 归还 |
 |---|---|---|
-| Command allocators | No formula; "never gives back the memory" (`host.rs:1449`); 512 idle lists and 256 preludes pooled; 9 GB on the 64 GB PC | Only with `VICTORY_ALLOCATOR_TRIM=1`, off in code, set by the launchers |
-| Windows over title memory | 4 MiB each; 3.3 GB held where 1.6 GB was asked for | After 2 to 300 s idle |
-| CPU sides of carded copies | The copy's size again | With the copy |
-| Snapshots of uncarded copies | The whole copy; pool to 512 MiB | Pool |
-| Texture staging | The texture's size, in 64 MiB blocks | After 2 to 300 s idle |
-| List scratch and upload pools | Spares to 1 GiB (128 MiB on 32 GB); 1,024 MiB per kind, two kinds | Under pressure only |
-| Buffers made ahead | 4,096 x 64 KiB in system memory, the same on the card | Never |
-| Upload arenas | 4 MiB each, "lives as long as the process" | Never |
+| 命令分配器 | 无公式；「从不归还内存」（`host.rs:1449`）；512 个空闲列表和 256 个前奏被池化；64 GB 的 PC 上 9 GB | 只有 `VICTORY_ALLOCATOR_TRIM=1`，代码里关，启动器设 |
+| 盖在游戏内存上的窗口 | 每个 4 MiB；要求过 1.6 GB 的地方持有 3.3 GB | 空闲 2 到 300 秒后 |
+| 上卡副本的 CPU 侧 | 副本的尺寸再来一遍 | 随副本 |
+| 未上卡副本的快照 | 整个副本；池到 512 MiB | 池 |
+| 贴图暂存 | 贴图的尺寸，按 64 MiB 块 | 空闲 2 到 300 秒后 |
+| 列表暂存与上传池 | 备用到 1 GiB（32 GB 上 128 MiB）；每类 1,024 MiB，两类 | 只在压力下 |
+| 提前建好的缓冲 | 系统内存 4,096 x 64 KiB，显卡上同样 | 从不 |
+| 上传 arena | 每个 4 MiB，「活到进程结束」 | 从不 |
 
-Candidates, by evidence:
+候选，按证据：
 
-1. **The trim has its floor already.** One fork found itself in memory
-   pressure from 10 s into the world for good, freeing every spare chunk
-   once a second and making them again: 28 ms of translator time a frame,
-   and p99 147 to 120 ms once 256 MB of spares were kept (3703,
-   Ym1r1710). This tree found the same and keeps 128 MiB of each kind
-   under pressure wherever 8 GiB of the PC's memory is free
-   (`keeps_under_pressure`, `host.rs`: "12,925 chunks, 13.5 GB and 7.7 s
-   of waits in a 5-minute session" before), and frees them all only where
-   memory itself is short, which it measured too (40 ms a frame of waits
-   on a 16 GB PC with them kept). Nothing to do; a first reading of this
-   audit had it as open.
-2. **Allocator trimming in code, not only in the launcher**, with smaller
-   idle pools on 32 GB.
-3. **U3 and U4 of section 3**: the CPU sides and the windows are the
-   bridge's share of commit.
-4. **Staging dropped after a clean upload** (5.3).
-5. **The title is told the wrong budget.** `XMemGetWorkingSetStatistics`
-   reports the whole process's commit as the title's use: "27 GB ...
-   against a limit of 13.5 GB" (`xmem.rs:2746-2758`). A title that manages
-   streaming by that figure believes it is 13 GB over. Reporting the
-   title's own memory may change what it streams, for better or worse;
-   it needs a run. Check: `transfers_shrink_the_title_budget`
-   (`xmem.rs:2939`).
+1. **裁剪已经有它的底。** 有个 fork 从进世界 10 秒起就永久处于内存压力，每秒释放每个备用块又重建：每帧 28 ms 翻译器时间，而在保留 256 MB 备用后 p99 从 147 降到 120 ms（3703，Ym1r1710）。本树发现了同样的事，并在 PC 内存空闲 8 GiB 的地方于压力下每类保留 128 MiB（`keeps_under_pressure`，`host.rs`：此前「5 分钟会话里 12,925 个块、13.5 GB 和 7.7 s 的等待」），只在内存本身短缺时才全部释放，这也测过（16 GB PC 上保留它们时每帧 40 ms 等待）。无事可做；这份审计的第一版把它当成未决。
+2. **分配器裁剪放进代码，不只是启动器**，并在 32 GB 上用更小的空闲池。
+3. **第 3 节的 U3 和 U4**：CPU 侧和窗口是桥在提交量里的份额。
+4. **干净上传后丢掉暂存**（5.3）。
+5. **游戏被告知了错误的预算。** `XMemGetWorkingSetStatistics` 把整个进程的提交量报成游戏的用量：「27 GB……对 13.5 GB 的上限」（`xmem.rs:2746-2758`）。按这个数字管理流式载入的游戏会以为自己超了 13 GB。报游戏自己的内存可能改变它流什么，或好或坏；需要一次运行。验证：`transfers_shrink_the_title_budget`（`xmem.rs:2939`）。
 
-16 GB of RAM is not in reach by any of these. The title's own pages are
-the console's 13.5 GB before the layer adds a byte.
+16 GB 内存靠这些中的任何一个都够不到。在层加上一个字节之前，游戏自己的页就是主机的 13.5 GB。
 
-## 7. Shaders and pipelines
+## 7. 着色器与管线
 
-### 7.1 What translated shaders carry
+### 7.1 翻译后的着色器带着什么
 
-Beyond the title's own computation, always on unless noted:
+在游戏自身的计算之外，除注明外都常开：
 
-- a loop counter and limit on every back edge (pixel 128, vertex and mesh
-  256, compute 4,096; `emit/lower.rs:13600-13641`);
-- index clamps on the view heap, samplers, raw twins and the stride table,
-  the last with an extra load (`emit/lower.rs:8288`, `8512-8524`);
-- a compare and select on each LDS access (`VICTORY_LDS_BOUNDS=0` turns it
-  off);
-- for memory by address: a directory load, a clamp, a guarded branch that
-  notes a fault, and a non-uniform heap handle per access
-  (`Lower::memory`, `emit/lower.rs:3630-3709`). The fault store is in a
-  branch on purpose: "a store there with every node of every ray would be
-  most of what a trace does";
-- the NaN scrub on written colours, which the launcher turns on;
-- the emulation of 64-lane waves on a 32-lane card: retries in forms of
-  rising cost, meetings by spinning on a counter up to 4,096 polls, group
-  barriers. One program in its first form cost "11.9 ms a frame" and is
-  left out by the launcher; the water's tiled light cost "about 15 ms of
-  the card a frame" on an RTX 5070 and is left out there too.
+- 每条回边上有一个循环计数器和上限（像素 128、顶点与 mesh 256、计算 4,096；`emit/lower.rs:13600-13641`）；
+- 视图堆、采样器、裸孪生和 stride 表上的索引收拢，最后一项多一次加载（`emit/lower.rs:8288`、`8512-8524`）；
+- 每次 LDS 访问上一次比较加选择（`VICTORY_LDS_BOUNDS=0` 关掉它）；
+- 对按地址的内存：一次目录加载、一次收拢、一个会记故障的带守卫分支，以及每次访问一个非均匀堆句柄（`Lower::memory`，`emit/lower.rs:3630-3709`）。故障存储故意放在分支里：「每条光线的每个节点都在那里存一次，会占掉一次 trace 的大部分」；
+- 对写入颜色的 NaN 清洗，启动器开着它；
+- 在 32 lane 卡上模拟 64 lane wave：代价递增形式的退避重试、靠自旋计数最多 4,096 次的会合、组屏障。有一个程序在它的第一种形式里每帧花「11.9 ms」，启动器把它排除；水面的平铺光照在 RTX 5070 上花「一帧显卡约 15 ms」，在那里也被排除。
 
-None of it is cheap to remove safely, and the document's own experiments
-found the cheap ones worthless. The 64-lane forms are where card time is,
-and they are a correctness minefield (`emit/mod.rs:713-717`).
+这些没有一样能便宜地安全去掉，而文档自己的实验发现那些便宜的都没价值。64 lane 形式才是显卡时间所在，也是正确性的雷区（`emit/mod.rs:713-717`）。
 
-### 7.2 The stalls
+### 7.2 卡顿
 
-"270-660 s of a session were full of frames over 200 ms, almost all while
-new pipelines were made" (`findings.md:90-91`). Four causes can be read
-from the code.
+「一次会话里 270–660 秒全是超过 200 ms 的帧，几乎全在新建管线时」（`findings.md:90-91`）。从代码里能读出四个原因。
 
-1. **Pipelines with static samplers skip the pipeline library.** They are
-   never loaded from or stored in it (`with_static_samplers`,
-   `pipeline/library.rs:263-287`), because the driver bakes each sampler's
-   place in a table of its own into the compiled pipeline, and a pipeline
-   loaded in another process read its colour-grading tables through the
-   wrong sampler. This is a smaller matter than a first reading made it:
-   `pipeline/samplers.rs` now gives the driver the samplers in one order in
-   every process, and with that the driver's own cache on disk finds these
-   pipelines again ("13.6 s the first time, 0.6 s again in the same
-   order", lines 10-12). What is left is a look-up in the driver's cache
-   where the library would have loaded. Letting the library keep them
-   (`VICTORY_LIBRARY_STATIC_SAMPLERS=1` exists) is only safe while the
-   list of samplers and the library are of one age; the gain does not
-   justify the posterised picture if they are not. Not recommended before
-   a measurement says the driver's cache is slow.
-2. **A frame may wait 500 ms for pipelines** (`wait_budget`,
-   `pipeline/make.rs:380-390`), and 10 s for screen passes. By construction
-   that is a frame over 200 ms whenever pipelines are pending. A budget of
-   a frame or less for ordinary draws, with the long one kept for screen
-   passes, trades a stall for a draw that appears a frame late. Risk:
-   one-off passes lost (`make.rs:15-16`).
-3. **Any change to the translator retranslates everything.** `build.rs`
-   hashes every file under `victory-shader/src`, tests included, with
-   `Cargo.lock` and `rust-toolchain.toml` (`build.rs:23-43`). A test edit
-   voids every cached translation and `victory warm`'s list of what is
-   done. And the list of switches in the cache's key was kept by hand and
-   omitted `VICTORY_LOOPS_WAVE`, `VICTORY_LDS_FIRST_INIT` and
-   `VICTORY_LDS_INIT_HOIST`, so a run with one of them set was served what
-   a run without it had cached. **Fixed:** they are in the key while set,
-   and a test now fails for any switch the translator reads that no list
-   of the key's names (`shader_cache.rs`). Moved onto `923e38c` that test
-   failed at once, for three switches merged since: `VICTORY_HDR_CLAMP`,
-   `VICTORY_DEFRAG` and `VICTORY_SAMPLED_MARKS`. `VICTORY_DEFRAG=0` in
-   particular did nothing wherever the program it leaves out was in the
-   cache already. They are keyed the same way.
-4. **Refusals are not cached.** A program the translator refuses is run
-   through the whole retry cascade again on every start
-   (`shader_cache.rs`, `victory-pipeline/src/cache.rs:57-59`).
+1. **带静态采样器的管线跳过管线库。** 它们从不被存入或读自库（`with_static_samplers`，`pipeline/library.rs:263-287`），因为驱动把每个采样器在它自己一张表里的位置烘进了编译好的管线，而在另一个进程里加载的管线会通过错误的采样器读它的调色表。这比初读时以为的要小：`pipeline/samplers.rs` 现在在每个进程里以同一顺序给驱动采样器，于是驱动的磁盘缓存又能找到这些管线（「第一次 13.6 s，同序再来 0.6 s」，10-12 行）。剩下的是在驱动缓存里查一次，而那本来是库加载的位置。让库保留它们（`VICTORY_LIBRARY_STATIC_SAMPLERS=1` 存在）只有在采样器清单与库同代时才安全；不同代时那个收益不值得换来海报化的画面。在测量表明驱动缓存慢之前不建议。
+2. **一帧可以为管线等 500 ms**（`wait_budget`，`pipeline/make.rs:380-390`），屏幕 pass 则等 10 s。按构造，只要有管线在待建，这就是一个超过 200 ms 的帧。把普通绘制的预算降到一帧或更少，长预算只留给屏幕 pass，就是拿一次卡顿换一个晚一帧出现的绘制。风险：一次性 pass 丢失（`make.rs:15-16`）。
+3. **对翻译器的任何改动都会重译一切。** `build.rs` 会哈希 `victory-shader/src` 下的每个文件（含测试），连同 `Cargo.lock` 和 `rust-toolchain.toml`（`build.rs:23-43`）。改一次测试就作废所有缓存的翻译，以及 `victory warm` 的已完成清单。而缓存键里的开关清单是手工维护的，漏掉了 `VICTORY_LOOPS_WAVE`、`VICTORY_LDS_FIRST_INIT` 和 `VICTORY_LDS_INIT_HOIST`，所以设了其中一个的运行，拿到的竟是不设它的运行缓存的东西。**已修：** 设置期间它们在键里，而且现在只要有翻译器读取的开关不在键名清单里，测试就失败（`shader_cache.rs`）。挪到 `923e38c` 后那个测试立刻失败，为三个此后合并的开关：`VICTORY_HDR_CLAMP`、`VICTORY_DEFRAG` 和 `VICTORY_SAMPLED_MARKS`。尤其是 `VICTORY_DEFRAG=0`，在它排除的那个程序已在缓存里的地方毫无作用。它们现在以同样方式入键。
+4. **拒绝不被缓存。** 翻译器拒绝的程序每次启动都要重新走完整的重试级联（`shader_cache.rs`，`victory-pipeline/src/cache.rs:57-59`）。
 
-### 7.3 Ray tracing was served the wrong shaders
+### 7.3 光追被喂了错误的着色器
 
-Found while fixing the key, and worse than a stall. `victory play` sets
-`VICTORY_BVH_MISS=1` in every run: rays miss every node, because without
-the title's structure builder there are no structures to walk. The F1
-menu's RAY TRACING sets `VICTORY_BVH_BUILDER=1` beside it, and the
-translator then turns the misses off (`emit/intersect.rs`, `bvh_miss`).
-The cache's key held the switch's value, which is `1` in both runs, and
-not what the translator makes of it. So:
+修键时发现的，比卡顿更糟。`victory play` 在每次运行里都设 `VICTORY_BVH_MISS=1`：光线错过每个节点，因为没有游戏的结构构建器就没有可走的结构。F1 菜单的 RAY TRACING 在它旁边设 `VICTORY_BVH_BUILDER=1`，翻译器随后把 miss 关掉（`emit/intersect.rs`、`bvh_miss`）。缓存键里存的是开关的值，两次运行都是 `1`，而不是翻译器据此做出什么。于是：
 
-- a player who turned RAY TRACING on was served the shaders cached without
-  it: every ray missing structures that were now built;
-- a player who turned it off again was served whatever the run with it had
-  translated meanwhile: walks of memory nothing built.
+- 打开 RAY TRACING 的玩家，拿到的是没开它时缓存的着色器：每条光线都在错过此刻已建好的结构；
+- 又把它关掉的玩家，拿到的是开着它的那次运行期间翻译的东西：在走根本没建的内存。
 
-The menu calls the option "SLOW, BROKEN", and `findings.md` describes
-"blown-out light and black patches, more broken than without the builder".
-That run used the script launcher, which does not set the switch, so this
-is not shown to be its cause; but for `victory.exe` it is a cause, and no
-picture taken with the builder from that program can be trusted.
+菜单把这个选项叫「SLOW, BROKEN」，而 `findings.md` 描述「过曝的光和黑斑，比不开 builder 更破」。那次运行用的是脚本启动器，它不设这个开关，所以不能证明这就是原因；但对 `victory.exe` 而言它是原因，用那个程序开着 builder 拍的任何画面都不可信。
 
-**Fixed:** where the switch is set, the key says which of the two the
-translator does (`victory_shader::emit::bvh_miss`). A start of
-`victory.exe` therefore translates its shaders once more, as after any
-change to the translator. Test:
-`the_builder_beside_bvh_miss_changes_the_shader_cache_key`.
+**已修：** 开关被设置的地方，键里写明翻译器走两者中的哪一个（`victory_shader::emit::bvh_miss`）。因此 `victory.exe` 启动时会再翻译一次它的着色器，跟翻译器有任何改动之后一样。测试：`the_builder_beside_bvh_miss_changes_the_shader_cache_key`。
 
-## 8. The road, in phases
+## 8. 这条路，分阶段
 
-Each phase ends in something that can be judged. Phases 1 and 2 need no
-title to build and unit-test; all of them need a title run to accept.
+每一阶段都以某件可被评判的东西结束。阶段 1 和 2 不需要游戏就能构建和单元测试；所有阶段都需要一次游戏运行才能被接受。
 
-**Phase 0, instruments.** The read watch; the refusal lines read from one
-run; the bus bench; the bench that drives `Host::submit`. A fix for
-`victory.exe` on PCs with Application Control (signing, or a documented
-exception) so that replay works where the title is not.
+**阶段 0，仪器。** 读监视；从一次运行读出拒绝行；总线 bench；驱动 `Host::submit` 的 bench。为在有 Application Control 的 PC 上跑 `victory.exe` 找个办法（签名，或有记录的例外），好在没有游戏的地方也能用 replay。
 
-**Phase 1, what is nearly free.** The levels-on-demand guard (5.1). The
-pipeline wait (7.2). Allocator trimming in code (section 6). The freeing hook for in place (3.6, U5). The shader cache's
-key (7.2, 7.3). The stale comments (section 9).
+**阶段 1，几乎免费的东西。** 按需级别的守卫（5.1）。管线等待（7.2）。代码里的分配器裁剪（第 6 节）。就地的释放钩子（3.6，U5）。着色器缓存的键（7.2、7.3）。过期的注释（第 9 节）。
 
-**Done on the branch `audit/phase-0-1`** (nothing below changes what a run
-with the launchers' settings does, but for the shader cache's key under
-`VICTORY_BVH_MISS=1`):
+**已在分支 `audit/phase-0-1` 上完成**（除了 `VICTORY_BVH_MISS=1` 下的着色器缓存键，下面没有一项改变用启动器设置的一次运行会做什么）：
 
-| What | Where | Shown by |
+| 什么 | 在哪 | 由什么证明 |
 |---|---|---|
-| A texture asked for without memory is reserved, not cut from the pool | `resource.rs` `host_texture_as` | A test that failed on the RTX 5080 before and passes after |
-| Ray tracing on and off have keys of their own in the shader cache | `shader_cache.rs` `build`; `victory_shader::emit::bvh_miss` | A test over five settings, each in a process of its own |
-| Six switches of the translator are in the key while set; a new one cannot be forgotten | `shader_cache.rs` | Two tests. The second found three of the six by itself, on `923e38c`: `VICTORY_HDR_CLAMP`, `VICTORY_DEFRAG`, `VICTORY_SAMPLED_MARKS` |
-| The fallbacks of a present let go of the lock they hold | `host.rs` `present_planes` | By reading (below) |
-| A free lets go of what is in place there | `watch.rs` `title_memory_freed`; `inplace.rs`, `port.rs` | The crate's tests still pass; no test of its own (below) |
-| The bus bench | `host/bus.rs` | Its figures, 3.3 |
-| Stale comments | `host.rs`, `shadow.rs`, `watch.rs`, `tiles.rs` | |
+| 没有内存的贴图被保留，而不是从池里切 | `resource.rs` 的 `host_texture_as` | 一个在 RTX 5080 上改前失败、改后通过的测试 |
+| 光追开与关在着色器缓存里各有自己的键 | `shader_cache.rs` 的 `build`；`victory_shader::emit::bvh_miss` | 覆盖五种设置的测试，各在自己进程里 |
+| 翻译器的六个开关在设置期间入键；新开关不会被忘掉 | `shader_cache.rs` | 两个测试。第二个在 `923e38c` 上自己找出了六个中的三个：`VICTORY_HDR_CLAMP`、`VICTORY_DEFRAG`、`VICTORY_SAMPLED_MARKS` |
+| present 的回退路径放开它们持有的锁 | `host.rs` 的 `present_planes` | 靠阅读（见下） |
+| 一次释放放开那里的就地内容 | `watch.rs` 的 `title_memory_freed`；`inplace.rs`、`port.rs` | crate 的测试仍通过；无自己的测试（见下） |
+| 总线 bench | `host/bus.rs` | 它的数字，3.3 |
+| 过期的注释 | `host.rs`、`shadow.rs`、`watch.rs`、`tiles.rs` | |
 
-Left of these two phases, and why:
+这两个阶段剩下没做的东西，以及原因：
 
-- **The lock in `present_planes`** came with `923e38c`, not with the
-  audited tree. Where the composer of two planes cannot be made, or
-  cannot record, the function means to show the base plane alone and calls
-  itself. It let go of `presenter` first, which is a reference into the
-  guard of `Host::presenter` and not the guard: `drop` of a reference does
-  nothing (clippy says so, three times), the guard lived on, and the call
-  locked the same mutex again, which waits for ever. The guard is dropped
-  now. No test: the path needs a composer that fails.
-- **The read watch.** It goes into the fault handler and makes title memory
-  no-access. Even as a diagnostic it can fail a kernel call the title makes
-  on a sampled page (3.5, point 2). It wants its own change, read slowly,
-  and a run of the title to accept it.
-- **The pipeline wait.** It is one number, and it changes what a player
-  sees. It should not move without a run: `VICTORY_PIPELINE_WAIT_MS` is
-  there to try.
-- **The freeing hook is half a fix.** The tables now forget what is in
-  place when the title frees the memory. The heap itself goes when the
-  last list and slot that hold it do, and until then the title's
-  `VirtualFree` still fails as it did. Waiting for the flights there
-  belongs with turning `VICTORY_INPLACE` on, which nothing does yet.
-- **`scripts/play.ps1` was left as it is.** It holds the settings
-  `findings.md` was measured with; a comment now says what the other
-  launchers set beyond it.
-- **`findings.md` and the two READMEs were not corrected**: they are dated
-  accounts of runs. Section 9 lists what in them no longer holds.
+- **`present_planes` 里的锁**是随 `923e38c` 来的，不是被审计的树。在两个平面的合成器造不出来、或录不了的地方，函数本意是只显示基础平面并递归调用自己。它先放掉 `presenter`，而那是 `Host::presenter` 守卫里的一个引用而不是守卫本身：放掉一个引用什么也不做（clippy 说了三次），守卫还活着，而这次调用又锁了同一个互斥量，于是永远等下去。现在守卫被放掉了。无测试：那条路径需要一个会失败的合成器。
+- **读监视。** 它进故障处理器，并把游戏内存设为不可访问。即便只当诊断，它也可能让游戏对某个被采样页发起的内核调用失败（3.5，第 2 点）。它要自己单独一次改动、慢慢读，还要一次游戏运行来接受。
+- **管线等待。** 它就是一个数字，而且它改变玩家看到的东西。没有一次运行它不该动：`VICTORY_PIPELINE_WAIT_MS` 就在那里可以试。
+- **释放钩子只修了一半。** 游戏释放内存时，表现在会忘掉那里的就地内容。堆本身要等持有它的最后一个列表和槽位消失才走，在那之前游戏的 `VirtualFree` 仍像以前一样失败。在那里等飞行属于把 `VICTORY_INPLACE` 打开的范畴，而目前还没有任何东西打开它。
+- **`scripts/play.ps1` 保持原样。** 它持有 `findings.md` 被测时的设置；现在有一条注释说明其他启动器在它之外还设了什么。
+- **`findings.md` 和两个 README 没有订正**：它们是有日期的运行记录。第 9 节列出其中已不再成立的部分。
 
-**Phase 2, unified memory.** U1, then U3 and U4, then U2's first two
-classes, each behind its switch and each judged by the frame line and by
-`VICTORY_UPCOPY_CHECK`. U2's third class and U6 only if Phase 0's counts
-say they pay.
+**阶段 2，统一内存。** 先 U1，再 U3 和 U4，然后 U2 的前两类，各自在自己的开关后面、各自由帧行和 `VICTORY_UPCOPY_CHECK` 评判。U2 的第三类和 U6 只在阶段 0 的计数说它们划算时才做。
 
-**Phase 3, the submitting thread.** Summaries per list; the sweep and the
-value wait; then the second stage.
+**阶段 3，提交线程。** 每个列表的摘要；清扫与值等待；然后是第二级流水。
 
-**Phase 4, the console's picture and 60.** The structure builder's cost is
-on the CPU on a fast card: +10 ms of landing and copies on the RTX 5080
-(`findings.md:203-225`), which Phases 2 and 3 are aimed at. Present on the
-clock. 60 needs a frame of 16 ms where preparing alone is 21 today; it is
-the far side of Phase 3 and nothing here shows it is reachable.
+**阶段 4，主机的画面与 60。** 结构构建器的成本在快卡上落在 CPU：RTX 5080 上落地与复制多 10 ms（`findings.md:203-225`），这正是阶段 2 和 3 瞄准的。按时钟 present。60 帧需要一帧 16 ms，而今天光 preparing 就是 21；它在阶段 3 的另一侧，这里没有任何东西表明够得到。
 
-## 9. Defects and stale text found on the way
+## 9. 路上发现的缺陷与过期文字
 
-Line numbers are of `32ecacf`. "Fixed" means on the branch of section 8.
+行号是 `32ecacf` 的。「已修」指在第 8 节的分支上。
 
-- `resource.rs:3056`: the pool branch runs for reserved textures (5.1).
-  Fixed.
-- `shader_cache.rs`: one key for ray tracing on and off under
-  `VICTORY_BVH_MISS=1`; three switches of the translator not in the key
-  (7.2, 7.3). Fixed.
-- `watch.rs:2962`: a free does not release in-place heaps (3.6, U5). The
-  tables' half fixed.
-- `texback.rs:7`: names `VICTORY_READ_WATCH`, which does not exist.
-- `findings.md:174`, `host.rs:2974`, `shadow.rs:968`: the relay and the
-  late wait described as off; they are on. The two comments fixed.
-- `shadow.rs:1524` (`VICTORY_WIDE_BACK`), `watch.rs:517`
-  (`VICTORY_ASK_ONCE`): "off by default", on in code. Fixed.
-- `shadow.rs:118-121`, `191`: the card's "before" described as bytes and
-  as "up to 2x"; it is 16 bytes of hash per 64 KiB. Fixed.
-- `findings.md:73`: `VICTORY_SHADER_OPT=127` given for the wide loads; 127
-  now also drops two later passes. Unset is 447.
-- `findings.md:96`: `VICTORY_MEMORY_MAP=1` "lists it"; it is on by default
-  in diagnostics builds and `=0` leaves it out (`copystat.rs:553`).
-- `findings.md:148`: a striped mapping lock; no such code is in `crates/`.
-- `README-fxceless.md:68-71` against `104`: levels on demand both has and
-  has not run on a card.
-- `tiles.rs:24`: refers to `make_whole`; the function is `card_writes`
-  (`texture.rs:1360`). Fixed.
-- `cores.rs:78-83` against `127`: `VICTORY_HELPER_PRIORITY` read both as
-  on/off and as a number from -2 to 2.
-- `cores.rs:36-40`: on a CPU whose cores are all of one class nothing is
-  placed at all (*inferred*); there is no awareness of SMT or cache.
+- `resource.rs:3056`：池那条支路对保留贴图也跑（5.1）。已修。
+- `shader_cache.rs`：`VICTORY_BVH_MISS=1` 下光追开与关共用一个键；翻译器的三个开关不在键里（7.2、7.3）。已修。
+- `watch.rs:2962`：一次释放不放开就地堆（3.6，U5）。表那一半已修。
+- `texback.rs:7`：提到 `VICTORY_READ_WATCH`，它并不存在。
+- `findings.md:174`、`host.rs:2974`、`shadow.rs:968`：把中转和晚等待说成关闭；它们是开的。两处注释已修。
+- `shadow.rs:1524`（`VICTORY_WIDE_BACK`）、`watch.rs:517`（`VICTORY_ASK_ONCE`）：「默认关」，代码里是开。已修。
+- `shadow.rs:118-121`、`191`：显卡那侧的「之前」被描述成字节、以及「最多 2 倍」；实际是每 64 KiB 16 字节哈希。已修。
+- `findings.md:73`：宽的加载写的是 `VICTORY_SHADER_OPT=127`；127 现在还额外丢两个更晚的 pass。不设是 447。
+- `findings.md:96`：`VICTORY_MEMORY_MAP=1`「会列出来」；它在诊断构建里默认开，`=0` 才排除（`copystat.rs:553`）。
+- `findings.md:148`：一条分条的映射锁；`crates/` 里没有这种代码。
+- `README-fxceless.md:68-71` 对 `104`：按需级别既说在显卡上跑过、又说没跑过。
+- `tiles.rs:24`：指的是 `make_whole`；函数叫 `card_writes`（`texture.rs:1360`）。已修。
+- `cores.rs:78-83` 对 `127`：`VICTORY_HELPER_PRIORITY` 被既当开关又当 -2 到 2 的数字读。
+- `cores.rs:36-40`：在所有核都同一类的 CPU 上什么都不放（*推断*）；没有 SMT 或缓存意识。
 
-## 10. What was run here
+## 10. 在这里跑了什么
 
-Windows 11 26300, RTX 5080 16 GB, driver 617.42, Rust 1.98.1, release.
+Windows 11 26300、RTX 5080 16 GB、驱动 617.42、Rust 1.98.1、release。
 
-`cargo test --workspace --locked --release --no-fail-fast`:
+`cargo test --workspace --locked --release --no-fail-fast`：
 
-| Crate | Passed | Failed | Ignored |
+| Crate | 通过 | 失败 | 忽略 |
 |---|---|---|---|
-| victory (unit) | 28 | 0 | 0 |
-| victory (`tests/census.rs`) | 0 | 2 | 0 |
+| victory（单元） | 28 | 0 | 0 |
+| victory（`tests/census.rs`） | 0 | 2 | 0 |
 | victory-core | 16 | 0 | 0 |
 | victory-formats | 47 | 0 | 5 |
 | victory-game | 4 | 0 | 0 |
 | victory-gpu | 477 | 0 | 37 |
 | victory-hle | 192 | 0 | 3 |
-| victory-loader (unit) | not run | | |
-| victory-loader (integration) | 3 | 0 | 0 |
+| victory-loader（单元） | 未跑 | | |
+| victory-loader（集成） | 3 | 0 | 0 |
 | victory-pe | 36 | 0 | 0 |
 | victory-pipeline | 7 | 0 | 0 |
 | victory-shader | 336 | 0 | 6 |
-| xtask | not run | | |
+| xtask | 未跑 | | |
 
-The two failures and the two programs not run are one cause: Windows
-refused to start `victory.exe` and the two test programs (error 4551, an
-Application Control policy). They are not failures of the code. The
-asset-policy test lives in `xtask` and so did not run.
+两个失败和两个未跑的程序是同一个原因：Windows 拒绝启动 `victory.exe` 和那两个测试程序（错误 4551，Application Control 策略）。它们不是代码的失败。资源策略测试住在 `xtask` 里，因此没有跑。
 
-The `replay` tests report 0 tests without the `diagnostics` feature.
+`replay` 测试在没有 `diagnostics` feature 时报 0 个测试。
 
-### 10.1 The repository's own benches, on this PC
+### 10.1 本仓库自己的 bench，在这台 PC 上
 
-Ryzen 9 9950X3D, 32 GB, RTX 5080. Each is an ignored test of
-`victory-gpu`, run once, by name, from the test program of the run above.
-They are synthetic: none of them is the title.
+Ryzen 9 9950X3D、32 GB、RTX 5080。每项都是 `victory-gpu` 的一个被忽略测试，按名字、从上面那次运行的测试程序里跑一次。它们是合成的：没有一项是游戏。
 
-**Detiling against copying against hashing** (`gpudetile::tests::cpu_costs`):
+**去平铺 对 复制 对 哈希**（`gpudetile::tests::cpu_costs`）：
 
-| Texture | Detile on the PC | Plain copy | blake3 |
+| 贴图 | PC 上去平铺 | 普通复制 | blake3 |
 |---|---|---|---|
-| 2048x2048 format 98, 5.6 MB | 0.42 ms (13.4 GB/s) | 0.24 ms (23.7 GB/s) | 0.51 ms (11.1 GB/s) |
-| 2048x2048 format 71, 2.8 MB | 0.22 ms (12.7 GB/s) | 0.12 ms (24.0 GB/s) | 0.26 ms (11.1 GB/s) |
-| 1024x1024 format 28, 5.6 MB | 0.55 ms (10.3 GB/s) | 0.23 ms (24.1 GB/s) | 0.51 ms (11.0 GB/s) |
+| 2048x2048 格式 98，5.6 MB | 0.42 ms（13.4 GB/s） | 0.24 ms（23.7 GB/s） | 0.51 ms（11.1 GB/s） |
+| 2048x2048 格式 71，2.8 MB | 0.22 ms（12.7 GB/s） | 0.12 ms（24.0 GB/s） | 0.26 ms（11.1 GB/s） |
+| 1024x1024 格式 28，5.6 MB | 0.55 ms（10.3 GB/s） | 0.23 ms（24.1 GB/s） | 0.51 ms（11.0 GB/s） |
 
-This sizes section 5.2. Detiling on the card replaces the first column with
-the second; the third stays. Per texture the PC's work goes from about
-0.93 ms to about 0.75 ms for 5.6 MB: a fifth, not the whole. The digest
-costs as much as the detile it guards, so a cheaper digest, or none where
-the write watch already answers, is worth as much as moving the detile.
+这给 5.2 定了规模。显卡上去平铺把第一列换成第二列；第三列照旧。每个 5.6 MB 的贴图，PC 的工作从约 0.93 ms 降到约 0.75 ms：五分之一，不是全部。摘要和它所守卫的去平铺一样贵，所以更便宜的摘要，或在写监视已经回答的地方不要摘要，其价值与搬走去平铺相当。
 
-**A frame's refreshes** (`host::refresh_tests::frame_of_refreshes`, modelled
-on run record-1: 30 submissions, 4,400 ranges, a 174 MB copy, a thread
-landing beside): 14.5 ms a frame in the mean; 3.6 ms for the submission
-with every copy and 10.9 ms for the 29 others; the landing thread's puts
-15.4 ms. On the fastest desktop processor of its year the refreshes of a
-synthetic frame are still half of a 33 ms frame, on one thread. That is
-section 4 in one number, and the 29 small submissions cost three times the
-large one: the per-submission overhead, not the bytes.
+**一帧的刷新**（`host::refresh_tests::frame_of_refreshes`，按运行记录 record-1 建模：30 次提交、4,400 个区间、一个 174 MB 副本、一个在旁边落地的线程）：平均每帧 14.5 ms；含所有副本的那次提交 3.6 ms，其余 29 次共 10.9 ms；落地线程的写入 15.4 ms。在它那一年的最快桌面处理器上，一个合成帧的刷新仍占 33 ms 一帧的一半，而且在一个线程上。这就是用一个数字说清第 4 节，而那 29 次小提交花掉大提交的三倍：是逐提交开销，不是字节。
 
-**Indirect draws** (`indirect::bench`, 3,200 one-record draws, medians of 9):
+**间接绘制**（`indirect::bench`，3,200 个单记录绘制，9 次的中位数）：
 
-| Way | Card | Recording |
+| 方式 | 显卡 | 录制 |
 |---|---|---|
-| Clamped one at a time | 13.41 ms (4.19 us a draw) | 2.83 ms |
-| Windows of 32 | 0.66 ms (0.21 us a draw) | 0.28 ms |
-| One at a time, arguments in card memory | 10.86 ms | 2.80 ms |
-| Windows of 32, arguments in card memory | 0.55 ms | 0.28 ms |
+| 逐个收拢 | 13.41 ms（每绘制 4.19 us） | 2.83 ms |
+| 32 个一窗 | 0.66 ms（每绘制 0.21 us） | 0.28 ms |
+| 逐个，参数在显存里 | 10.86 ms | 2.80 ms |
+| 32 个一窗，参数在显存里 | 0.55 ms | 0.28 ms |
 
-The bench's 3,200 is the title's count of indirect executions in a
-gameplay frame (`indirect/bench.rs`). Clamped one at a time they would be
-13 ms of the card; batches (on by default) and windows
-(`VICTORY_INDIRECT_WINDOW=1`, set by the launchers) are what keep that
-from being paid. The last two rows are the bus again, in small: the same
-work is 18 % shorter with its arguments in the card's memory.
+bench 的 3,200 是游戏在一个游玩帧里间接执行的次数（`indirect/bench.rs`）。逐个收拢会是显卡的 13 ms；批量（默认开）和窗口（`VICTORY_INDIRECT_WINDOW=1`，启动器设）正是让它不必付这笔钱的东西。最后两行还是总线，只是规模小：同样的工作，参数放在显存里短 18 %。
 
-**Making resources** (`texture::allocation_costs`): a committed staging
-buffer, mapped, 246 to 380 us each on one thread and 144 to 275 us on
-four; a texture placed in a 64 MB heap, 2 to 5 us. At the "3,000 uploads a
-second" of `draw.rs:5962` a committed staging each would be a whole thread;
-this is why the pools exist and why 5.3's "drop the staging and make it
-again" has to mean a piece of a pooled block.
+**造资源**（`texture::allocation_costs`）：一个已提交、已映射的暂存缓冲，单线程每个 246 到 380 us，四线程 144 到 275 us；一个放进 64 MB 堆的贴图，2 到 5 us。按 `draw.rs:5962` 的「每秒 3,000 次上传」，每次一个已提交暂存会占满一整个线程；这就是池存在的原因，也是为什么 5.3 的「丢掉暂存再重建」必须意味着用池化块里的一片。
 
-**Memory that was trimmed** (`texture::allocation_costs::pass_costs`):
-asking whether 16 MB is in the working set takes 54 us when it is and
-2,529 us just after a trim; 4 MB, 14 against 693 us. That is the mechanism
-behind section 6's first candidate: what a trim gives back is paid for at
-about 160 us a megabyte the next time it is touched.
+**被裁剪过的内存**（`texture::allocation_costs::pass_costs`）：问 16 MB 是否在工作集里，在的时候 54 us，刚裁剪完 2,529 us；4 MB 则是 14 对 693 us。这就是第 6 节第一个候选背后的机制：一次裁剪还回来的东西，下次被触及时以每兆约 160 us 的价格付掉。
 
-**Waking the helpers** (`shadow::wide_tests::pass_overhead`): 26.5 us a pass
-beyond the work with the helpers asleep, 10.6 us with them kept awake;
-0.64 against 0.25 ms for 24 passes.
+**唤醒助手**（`shadow::wide_tests::pass_overhead`）：助手睡着时每个 pass 在工作之外 26.5 us，让它们保持清醒 10.6 us；24 个 pass 是 0.64 对 0.25 ms。
 
-**Hashing textures once a submission** (`host::batch::texture_checks`): 576
-hashes in 220 ms as it was, 48 in 18 ms as it is.
+**每次提交哈希贴图**（`host::batch::texture_checks`）：原来 220 ms 里 576 次哈希，现在 18 ms 里 48 次。
 
-**Levels on demand** (`tiles::tests::levels_on_demand_on_the_card`): all
-steps pass on the software adapter (tier 3; 57 `UpdateTileMappings` calls
-in 383 us). The run on the card did not happen: it wants the D3D12 debug
-layer, the Windows optional feature "Graphics Tools", which is not
-installed here.
+**按需级别**（`tiles::tests::levels_on_demand_on_the_card`）：所有步骤在软件适配器上通过（第 3 级；383 us 里 57 次 `UpdateTileMappings`）。显卡上的那次没跑成：它要 D3D12 调试层，也就是 Windows 可选功能「图形工具」，这里没装。
 
-### 10.2 The bus (`host::bus`, added on the branch)
+### 10.2 总线（`host::bus`，分支上新加）
 
-`cargo test -p victory-gpu --release --lib host::bus -- --ignored
---nocapture`. Each of 4,194,304 threads reads, or stores, 64 bytes of its
-own of a 256 MiB buffer, four times over, between two timestamps of the
-card; the median of seven runs; two runs of the whole agreed within 1 %.
-The host says of itself: the card has memory of its own; card memory the
-CPU maps (a resizable BAR), yes.
+`cargo test -p victory-gpu --release --lib host::bus -- --ignored --nocapture`。4,194,304 个线程各自读、或写自己在 256 MiB 缓冲里的 64 字节，重复四遍，夹在显卡的两个时间戳之间；七次运行的中位数；整次运行两次相差 1 % 以内。宿主这样自述：显卡有自己的内存；CPU 可映射的显存（可调整大小的 BAR），有。
 
-| Where the buffer lies | Shaders read | Shaders store | CPU copies in | CPU copies out |
+| 缓冲在哪 | 着色器读 | 着色器存 | CPU 拷入 | CPU 拷出 |
 |---|---|---|---|---|
-| The PC's memory (`shared_buffer`, pool L0) | 32.2 GB/s | 2.0 GB/s | 30.8 GB/s | 10.1 GB/s |
-| The card's memory (`uav_buffer`) | 931.7 GB/s | 300.1 GB/s | | |
-| Card memory the CPU maps (`mapped_card_buffer`) | 940.0 GB/s | 300.1 GB/s | 31.8 GB/s | 0.09 GB/s |
+| PC 的内存（`shared_buffer`、池 L0） | 32.2 GB/s | 2.0 GB/s | 30.8 GB/s | 10.1 GB/s |
+| 显存（`uav_buffer`） | 931.7 GB/s | 300.1 GB/s | | |
+| CPU 可映射的显存（`mapped_card_buffer`） | 940.0 GB/s | 300.1 GB/s | 31.8 GB/s | 0.09 GB/s |
 
-The card's memory against the PC's: reads 29 times, stores 152 times. The
-figures for the card's own memory are lower bounds: there the threads, not
-the memory, may be what takes the time. The CPU's figures are one copy of
-256 MiB in, after one that made the pages, and one copy of 8 MiB out.
+显存对 PC 内存：读快 29 倍，存快 152 倍。显存自身的数字是下界：那里花掉时间的可能是线程，不是内存。CPU 的数字是 256 MiB 拷入一次（在把页弄出来那次之后）和 8 MiB 拷出一次。
 
-### 10.3 After the changes, still on `32ecacf`
+### 10.3 改动之后，仍在 `32ecacf`
 
-After the changes of section 8, the whole workspace again: victory-gpu 481
-passed, 0 failed, 38 ignored (four tests and one measurement more than
-before); every other crate as in the table above, and this time Windows
-let `victory.exe` and `victory-loader`'s tests start, so `tests/census.rs`
-passed 2 of 2 and `victory-loader` 46 of 46.
+第 8 节的改动之后，整个工作区再来一遍：victory-gpu 481 通过、0 失败、38 忽略（比之前多四个测试和一次测量）；其他每个 crate 如上表，而这次 Windows 让 `victory.exe` 和 `victory-loader` 的测试启动了，所以 `tests/census.rs` 2/2 通过、`victory-loader` 46/46。
 
-Then, with Smart App Control turned off on this PC by its owner, the three
-steps of CI as CI runs them (`.github/workflows/ci.yml`):
+随后，在这台 PC 的主人关掉 Smart App Control 之后，按 CI 跑 CI 的三步（`.github/workflows/ci.yml`）：
 
-| Step | Result |
+| 步骤 | 结果 |
 |---|---|
-| `cargo clippy --workspace --all-targets --locked -- -D warnings` | passes |
-| the same with `--all-features` | passes |
-| `cargo test --workspace --locked` | every test passes but one: `xtask` `repository_passes_policy` |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | 通过 |
+| 同上加 `--all-features` | 通过 |
+| `cargo test --workspace --locked` | 除一个以外全部通过：`xtask` 的 `repository_passes_policy` |
 
-That one is not of the branch: `cargo xtask policy` names
-`bindings.ini: file type not on the allowlist`, a file of the repository's
-root that `apps/victory/src/play.rs` includes. It fails on `32ecacf` the
-same way. An exception in `xtask/src/policy.rs` is the project owner's to
-enter (`docs/asset-policy.md`), so the branch leaves it.
+那一个不属于本分支：`cargo xtask policy` 报 `bindings.ini: file type not on the allowlist`，那是仓库根目录下被 `apps/victory/src/play.rs` 包含的一个文件。它在 `32ecacf` 上以同样方式失败。在 `xtask/src/policy.rs` 里加例外属于项目负责人去做（`docs/asset-policy.md`），所以分支不动它。
 
-`cargo clippy --workspace --all-targets --locked -- -D warnings`, the first
-step of CI, did not pass on `32ecacf` itself with the pinned toolchain:
-`shadow.rs:1742` (`manual_is_multiple_of`), `victory-shader`
-`emit/mod.rs:2854` (`let_and_return`), `victory-hle` `gameinput.rs:1448`,
-and with all features `descriptor.rs:1234`. The branch puts the four
-right, each as the lint asks and with no change of what the code does.
+`cargo clippy --workspace --all-targets --locked -- -D warnings`，CI 的第一步，在 `32ecacf` 本身用钉住的工具链就没有通过：`shadow.rs:1742`（`manual_is_multiple_of`）、`victory-shader` 的 `emit/mod.rs:2854`（`let_and_return`）、`victory-hle` 的 `gameinput.rs:1448`，而开全 feature 时还有 `descriptor.rs:1234`。分支把这四处改对，都按 lint 的要求、且不改变代码做什么。
 
-Not run: anything through `victory.exe` (blocked, as above), and a second
-build of the tests alone (`cargo test -p victory-gpu --lib` makes another
-program, which Windows also refused).
+未跑：任何经由 `victory.exe` 的东西（如上被挡），以及单独再构建一次测试（`cargo test -p victory-gpu --lib` 会生成另一个程序，Windows 也拒了）。
 
-### 10.4 On `923e38c`, where the branch now stands
+### 10.4 在 `923e38c` 上，分支现在的位置
 
-`cargo test --workspace --locked`, with Smart App Control off:
+`cargo test --workspace --locked`，Smart App Control 已关：
 
-| Crate | Passed | Failed | Ignored |
+| Crate | 通过 | 失败 | 忽略 |
 |---|---|---|---|
-| victory | 29 and 2 | 0 | 0 |
+| victory | 29 和 2 | 0 | 0 |
 | victory-core | 16 | 0 | 0 |
 | victory-formats | 57 | 0 | 5 |
 | victory-game | 4 | 0 | 0 |
 | victory-gpu | 554 | 0 | 44 |
 | victory-hle | 200 | 0 | 3 |
-| victory-loader | 46 and 3 | 0 | 0 |
+| victory-loader | 46 和 3 | 0 | 0 |
 | victory-pe | 36 | 0 | 0 |
 | victory-pipeline | 7 | 0 | 0 |
 | victory-shader | 348 | 0 | 8 |
 | xtask | 6 | 1 | 0 |
 
-The one failure is `repository_passes_policy`, and not of the branch:
-`crates/victory-shader/src/emit/lower.rs: 667523 bytes exceeds the
-655360-byte limit`, as on `923e38c` itself.
+那个失败是 `repository_passes_policy`，不属于本分支：`crates/victory-shader/src/emit/lower.rs: 667523 bytes exceeds the 655360-byte limit`，在 `923e38c` 本身也一样。
 
-**Where a small submission's refreshes go** (`frame_of_refreshes` again,
-on `923e38c`, with a timer round each phase of its `submission` for the
-run and then taken out): the 29 small submissions of the frame take
-10.5 to 10.9 ms together, 0.37 ms each. Of that, 117 us is the one asking
-of the write watch and 253 us the three flushes of refreshes; adding the
-ranges is 3 us. Keeping the helpers awake (`VICTORY_PASSES_HOT=1`) changes
-neither figure, and one thread in place of the pool makes the flushes
-278 us: this is work in a row, not threads waking. So the per-submission
-cost that section 4 calls the wall is, in this model of a frame, a third
-the kernel's answer and two thirds the copies' own bookkeeping, and neither
-is there to be had by spreading it wider. Fewer submissions, or fewer
-ranges asked again by each (4.3, item 5), is what would move it.
+**一次小提交的刷新花在哪**（还是 `frame_of_refreshes`，在 `923e38c` 上，为它 `submission` 的每一阶段各加一圈计时、跑完再拆掉）：这一帧的 29 次小提交一共 10.5 到 10.9 ms，每次 0.37 ms。其中 117 us 是询问写监视的那一次，253 us 是刷新的三次冲刷；累加区间是 3 us。让助手保持清醒（`VICTORY_PASSES_HOT=1`）两个数字都不变，而用单线程替掉池把冲刷变成 278 us：这是串行的工作，不是线程唤醒。所以第 4 节称为墙的逐提交成本，在这个帧模型里，三分之一是内核的回答，三分之二是副本自己的记账，而两者都不能靠摊得更宽来获得。更少的提交，或每次更少重新询问的区间（4.3 第 5 项），才是能推动它的东西。
 
-`cargo clippy --workspace --all-targets --locked -- -D warnings` does not
-pass on `923e38c`, and so not on the branch: two findings in
-`victory-shader` `emit/lower.rs` and some dozen in `victory-gpu`, all of
-the commits since `32ecacf`, none in a line the branch writes. The branch
-puts right the four that `32ecacf` had, and the three of `host.rs` that
-were the lock above. The others are left to whoever merged them: dead
-code and long argument lists ask for a decision, not a rewrite.
+`cargo clippy --workspace --all-targets --locked -- -D warnings` 在 `923e38c` 上不通过，因此在分支上也不通过：`victory-shader` 的 `emit/lower.rs` 里两条、`victory-gpu` 里十几条，全都来自 `32ecacf` 之后的提交，没有一条在本分支写的行里。分支改对的是 `32ecacf` 已有的那四条，以及 `host.rs` 里那三条就是上面那把锁的。其余留给合并它们的人：死代码和长参数表需要的是判断，不是重写。
 
-## 11. Sources
+## 11. 来源
 
-In this repository: `README.md`, `docs/findings.md`,
-`docs/windows-memory.md`, `docs/README-foxhound.md`,
-`docs/README-fxceless.md`, `docs/replay.md`, and the comments of the files
-named.
+本仓库内：`README.md`、`docs/findings.md`、`docs/windows-memory.md`、`docs/README-foxhound.md`、`docs/README-fxceless.md`、`docs/replay.md`，以及所提文件的注释。
 
-Upstream, [Marvisak/VIctory](https://github.com/Marvisak/VIctory):
-[407](https://github.com/Marvisak/VIctory/issues/407) one address space;
-[1905](https://github.com/Marvisak/VIctory/issues/1905) remaps under in-place memory;
-[2583](https://github.com/Marvisak/VIctory/issues/2583) copy back on touch, with the first-touch count;
-[2584](https://github.com/Marvisak/VIctory/issues/2584) hosts with one pool;
-[3028](https://github.com/Marvisak/VIctory/issues/3028) card time in ordinary draws;
-[3102](https://github.com/Marvisak/VIctory/pull/3102) the shared pool simulated in video memory;
-[3118](https://github.com/Marvisak/VIctory/pull/3118) lazy copy-back, closed as a null result;
-[3312](https://github.com/Marvisak/VIctory/pull/3312) copies in video memory;
-[3703](https://github.com/Marvisak/VIctory/issues/3703) the five-track plan and its replies.
+上游，[Marvisak/VIctory](https://github.com/Marvisak/VIctory)：
+[407](https://github.com/Marvisak/VIctory/issues/407) 一个地址空间；
+[1905](https://github.com/Marvisak/VIctory/issues/1905) 就地内存下的重映射；
+[2583](https://github.com/Marvisak/VIctory/issues/2583) 触及即回拷，以及首次触及计数；
+[2584](https://github.com/Marvisak/VIctory/issues/2584) 只有一份内存的宿主；
+[3028](https://github.com/Marvisak/VIctory/issues/3028) 普通绘制里的显卡时间；
+[3102](https://github.com/Marvisak/VIctory/pull/3102) 在显存里模拟共享池；
+[3118](https://github.com/Marvisak/VIctory/pull/3118) 延迟回拷，以空结果关闭；
+[3312](https://github.com/Marvisak/VIctory/pull/3312) 显存里的副本；
+[3703](https://github.com/Marvisak/VIctory/issues/3703) 五轨计划及其回复。
 
-Forks: [fever308/victory-corgi](https://github.com/fever308/victory-corgi)
-(`VICTORY_LAZY_BACK`, `VICTORY_REBAR`),
-[readmet3xt-lab/foxhound](https://github.com/readmet3xt-lab/foxhound) (this
-tree's base; 0.2.0-pre.5 of 2026-11-28 is newer than what is merged here).
+Fork：[fever308/victory-corgi](https://github.com/fever308/victory-corgi)（`VICTORY_LAZY_BACK`、`VICTORY_REBAR`）、[readmet3xt-lab/foxhound](https://github.com/readmet3xt-lab/foxhound)（本树的基底；2026-11-28 的 0.2.0-pre.5 比这里合并的要新）。
+
+---
+
+**QQ 交流群：913918345**
