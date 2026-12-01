@@ -1,120 +1,72 @@
-# Known stops, by address
+# 已知崩溃点（按地址查）
 
-When the game stops, `%LOCALAPPDATA%\VIctory\data\7952987A\crashes.log` gets an
-entry like this one:
+游戏崩溃时，`%LOCALAPPDATA%\VIctory\data\7952987A\crashes.log` 里会写下这样一条记录：
 
 ```
 VIctory: unhandled exception 0x80000003 at victory-image-b99f876b74d4a77f.dll+0x2219650
 ```
 
-The part after `+` is where in the game the stop happened. `b99f876b…` is the
-game's Series 1.0.2.1 executable; the addresses below are for that build. Look
-for yours here before opening an issue. If it is listed, add your logs to the
-issue named there rather than opening a new one.
+`+` 后面的部分就是崩在游戏里的位置。`b99f876b…` 是游戏的 Series 1.0.2.1 可执行文件，下面的地址都对应这个构建。提 issue 之前先在这里找一下你的地址。如果已经在列，就把日志补到它指明的那个 issue 里，不要另开新的。
 
-Each entry says what is known, and nothing more. "Cause not known" means just
-that.
+每条只写已知的内容，仅此而已。「原因未知」就是字面意思。
 
-## `+0x2219650`: Series S with DLAA
+## `+0x2219650`：Series S 配 DLAA
 
-- **What you see:** `0x80000003` during the boot screens, at every start since
-  a settings change. The registers read `rdx = rdi = 0x882000` and
-  `r8 = rsi = 0x10000`.
-- **What it is:** the Series S game stops when its scene is DLAA's 1920x1080
-  (CONSOLE: SERIES S with DLSS at DLAA, or SERIES S PICTURE: 1920X1080 (DLAA)).
-- **What to do:** edit `%LOCALAPPDATA%\victory\victory-settings.txt`:
-  - change `VICTORY_MENU_S_RES=1080` to `720`. On Series S that line sets the
-    DLSS mode, so changing `VICTORY_MENU_DLSS` alone is not enough;
-  - or change `VICTORY_MENU_CONSOLE=series-s` to `series-x`. Series X runs DLAA;
-  - or delete the file.
-- **Fix:** #750. **Reports:** #707, #710, #969, #1130, #1152, #1210, #1228.
+- **现象：** 开机画面阶段报 `0x80000003`，自某次改设置之后每次启动都这样。寄存器是 `rdx = rdi = 0x882000`、`r8 = rsi = 0x10000`。
+- **原因：** Series S 档下，如果场景被设成 DLAA 的 1920x1080（CONSOLE: SERIES S 且 DLSS 为 DLAA，或 SERIES S PICTURE: 1920X1080 (DLAA)），游戏就会崩。
+- **怎么办：** 编辑 `%LOCALAPPDATA%\victory\victory-settings.txt`：
+  - 把 `VICTORY_MENU_S_RES=1080` 改成 `720`。在 Series S 档，这一行才是设置 DLSS 模式的地方，只改 `VICTORY_MENU_DLSS` 不够；
+  - 或者把 `VICTORY_MENU_CONSOLE=series-s` 改成 `series-x`。Series X 档可以跑 DLAA；
+  - 或者直接删掉这个文件。
+- **修复：** #750。**相关报告：** #707、#710、#969、#1130、#1152、#1210、#1228。
 
-## `+0x2237178` or `+0x2237320`: the game's package mounts
+## `+0x2237178` 或 `+0x2237320`：游戏的包挂载
 
-- **What you see:** within a second of the start, at `System Init`, frame 0.
-  `+0x2237178` is an `0x80000003`, and `+0x2237320` a read of address 0. Both
-  sit under `+0x2236dae` in the stack. In #1102's log the game opens
-  `appdata0.rpf` and no other archive.
-- **What it is:** the game sets up its package mounts (`packroot:/`,
-  `packcache:/config`) and one step failed. This comes from a static reading of
-  the function in Marvisak/VIctory#8. Upstream reproduced it by removing
-  `appdata0.rpf` (Marvisak/VIctory#12). In #1102, an `appdata0.rpf` of the right
-  size but other contents stopped here, and a copy from another source got
-  past it.
-  At `+0x2237178`, the registers `rax = rbx = rcx = 0`, `rdx = 0x66` are the ones a missing
-  `appdata0.rpf` gives.
-- **What to do:**
-  - Keep `game_scarlett_master.exe` in the folder that holds the package's
-    archives. VIctory maps the game's `G:` drive to the executable's folder. In
-    #1255 the executables were at the root and the package one folder deeper,
-    so the game's lookup of `G:\appdata0.rpf` missed.
-  - Check the archives are there under their own names: a download's second
-    copy is saved as `appdata0 (1).rpf`, which the game never opens (#1190).
-  - Use the `appdata0.rpf` of the same package as the executable (#1102).
-  - #1217 checks both before the start.
-- **Reports:** #1102, #1190, #1255.
+- **现象：** 启动后一秒内，停在 `System Init`，第 0 帧。`+0x2237178` 是 `0x80000003`，`+0x2237320` 是读地址 0。两者在栈里都位于 `+0x2236dae` 之下。在 #1102 的日志里，游戏打开了 `appdata0.rpf`，没打开其他归档包。
+- **原因：** 游戏在建自己的包挂载点（`packroot:/`、`packcache:/config`），其中某一步失败了。这个结论来自对 Marvisak/VIctory#8 中该函数的静态阅读。上游通过删掉 `appdata0.rpf` 复现了它（Marvisak/VIctory#12）。在 #1102 中，一个大小正确但内容不对的 `appdata0.rpf` 就停在这里，换成另一来源的副本就过去了。
+  在 `+0x2237178` 处，寄存器 `rax = rbx = rcx = 0`、`rdx = 0x66` 正是缺少 `appdata0.rpf` 时的样子。
+- **怎么办：**
+  - 把 `game_scarlett_master.exe` 放在存放该包归档文件的那个文件夹里。VIctory 把游戏的 `G:` 盘映射到可执行文件所在目录。在 #1255 中，可执行文件在根目录、包在下一层文件夹，于是游戏找 `G:\appdata0.rpf` 就找不到。
+  - 确认归档文件以它们本来的名字存在：下载产生的第二份副本会被存成 `appdata0 (1).rpf`，游戏永远不会打开它（#1190）。
+  - 用与可执行文件同一套包里的 `appdata0.rpf`（#1102）。
+  - #1217 会在启动前把这两项都检查一遍。
+- **相关报告：** #1102、#1190、#1255。
 
-## `+0x1ce6e13`: the game's check of its data
+## `+0x1ce6e13`：游戏校验自己的数据
 
-- **What you see:** an `0x80000003` at `System Init`, frame 0, right after the
-  first archives open, often right after `levels.rpf`.
-- **What it is:** the game's own check of its data at start. In #474 five
-  archives were cut short. In #1102 it came once a mismatched `appdata0.rpf` had
-  been replaced, so other files did not match either.
-- **What to do:** check the 12 archives beside the executable against the sizes
-  listed in #474, and take them all from one complete copy of the package.
-- **Reports:** #474, #602, #727, #1102.
+- **现象：** `System Init`、第 0 帧报 `0x80000003`，就在第一批归档包打开之后，常常紧接在 `levels.rpf` 之后。
+- **原因：** 游戏启动时对自身数据的校验。在 #474 中，有五个归档包被截断了。在 #1102 中，它发生在替换掉一个不匹配的 `appdata0.rpf` 之后——说明别的文件也不匹配。
+- **怎么办：** 把可执行文件旁的 12 个归档包与 #474 里列出的尺寸逐个比对，并且全部取自同一份完整的包副本。
+- **相关报告：** #474、#602、#727、#1102。
 
-## `+0x29defb1`: damaged game files of the right size
+## `+0x29defb1`：尺寸正确但内容损坏的游戏文件
 
-- **What you see:** an `0x80000003` one to four minutes into the start, while
-  the loading screen is up. The stack is `+0x2225c03`, `+0x21b7851`,
-  `+0x2afe5c3`.
-- **What it is:** a lookup table of the game's own is left almost empty. In
-  Marvisak/VIctory#3492, three files had the right sizes but zero-filled blocks,
-  written by a download that was paused and resumed. One of them was
-  `pack\story000_restofworld\story000_restofworld.rpf`, with its first 16 MiB
-  zeroed. Replacing them ended the stop.
-- **What to do:** check the files themselves, including the `pack` folder.
-  Every `.rpf` should start with the bytes `9FPR`. #1217 checks that before the
-  start. Blocks zeroed further into a file only show by comparing whole-file
-  hashes with a copy known to be good.
-- **Reports:** #1250.
+- **现象：** 启动后一到四分钟、加载画面还在的时候报 `0x80000003`。栈是 `+0x2225c03`、`+0x21b7851`、`+0x2afe5c3`。
+- **原因：** 游戏自己的某张查找表几乎空了。在 Marvisak/VIctory#3492 中，有三个文件尺寸正确但带全零区块，是某次下载被暂停后继续写出的。其中一个是 `pack\story000_restofworld\story000_restofworld.rpf`，前 16 MiB 全为 0。换掉它们后崩溃消失。
+- **怎么办：** 检查文件本身，包括 `pack` 文件夹。每个 `.rpf` 都应以字节 `9FPR` 开头；#1217 会在启动前检查这一项。文件更深处的全零区块只能通过把整文件哈希与一份确认完好的副本对比才能发现。
+- **相关报告：** #1250。
 
-## `+0x2215c35` or `+0x23cf683`: the game's hang watchdog
+## `+0x2215c35` 或 `+0x23cf683`：游戏的卡死看门狗
 
-- **What you see:** a write to address 0 on a thread of the game's own (its
-  thread starts at `+0x2215eca`). Before it, frames stop coming for 10 seconds or
-  more: the picture freezes, and the sound may go on.
-- **What it is:** the game crashes on purpose when its main loop's heartbeat
-  has not changed for 30 one-second ticks (#1428 found the loop). It shows what
-  stalled, not why.
-- **What to do:** if it happens on the first start after a new `victory.exe`,
-  the shaders are most likely being made again. Run F1, PRELOAD SHADERS (or
-  `victory.exe play --preload`) once. The maintainer follows these stalls in
-  #628, and #846 and #990 hold more of them. To see what the stall turns into,
-  a diagnostics build can keep the game going through it:
-  `--set VICTORY_POKE=71b6340:1` sets the watchdog's quit flag (#1428).
-- **Reports:** #628, #846, #990, #1031, #1100, #1180, #1221, #1419.
+- **现象：** 在游戏自己的线程上写地址 0（该线程起始于 `+0x2215eca`）。在此之前画面停止更新 10 秒以上：画面冻住，声音可能还在。
+- **原因：** 当主循环的心跳连续 30 个一秒 tick 没有变化时，游戏会主动崩溃（#1428 找到了这个循环）。它只反映卡在哪里，不说明为什么卡。
+- **怎么办：** 如果发生在新 `victory.exe` 的第一次启动，很可能是在重新编译着色器。跑一次 F1 → PRELOAD SHADERS（或 `victory.exe play --preload`）。维护者在 #628 跟踪这类卡死，#846 和 #990 里还有更多。想看卡死之后会变成什么，可以用诊断构建让游戏越过去：
+  `--set VICTORY_POKE=71b6340:1` 会置上看门狗的退出标志（#1428）。
+- **相关报告：** #628、#846、#990、#1031、#1100、#1180、#1221、#1419。
 
-## `+0x3e42541`: after the title screen
+## `+0x3e42541`：标题画面之后
 
-- **What you see:** an `0x80000003` a few seconds after pressing A on the title
-  screen. The stack has 21 frames, and some registers are the same on every PC:
-  `rcx = 0x1f31873945e`, `rsi = 0xf98c39ca2f0cd62a`,
-  `rdi = 0x29db39a8e9fc1f17`.
-- **What it is:** a check of the game's own; the cause is not known. In #345,
-  another player said a corrupted game file had caused the same stop for them.
-- **What to do:** check the archives as above, then add your logs to #421.
-- **Reports:** #345, #421, #595, #1234.
+- **现象：** 在标题画面按 A 之后几秒报 `0x80000003`。栈有 21 帧，有几个寄存器每台电脑都一样：`rcx = 0x1f31873945e`、`rsi = 0xf98c39ca2f0cd62a`、`rdi = 0x29db39a8e9fc1f17`。
+- **原因：** 游戏自身的一处校验，原因不明。在 #345 中，另一位玩家说他自己遇到同样的崩溃是由损坏的游戏文件引起的。
+- **怎么办：** 按上面的方法检查归档包，然后把日志补到 #421。
+- **相关报告：** #345、#421、#595、#1234。
 
-## `+0x1dac734`: during Game Init
+## `+0x1dac734`：Game Init 阶段
 
-- **What you see:** an `0x80000003` on a thread at start, in `Game Init`, after
-  the game's audio set-up. The stack is `+0x5b97b29`, `+0x63e78`, `+0x4eaa05a`,
-  `+0x221c29c`, `+0x2215eca`. The registers read `rdx = 0x…00000001` and
-  `r8 = r9 = 0xffffffff00000000`.
-- **What it is:** a check of the game's own; the cause is not known. It has been
-  seen on quite different PCs (AMD and Intel processors, 16 and 32 GB, Series X
-  and Series S).
-- **Reports:** #790, #1100.
+- **现象：** 启动时某线程在 `Game Init` 报 `0x80000003`，位置在游戏音频初始化之后。栈是 `+0x5b97b29`、`+0x63e78`、`+0x4eaa05a`、`+0x221c29c`、`+0x2215eca`。寄存器是 `rdx = 0x…00000001`、`r8 = r9 = 0xffffffff00000000`。
+- **原因：** 游戏自身的一处校验，原因不明。在差异很大的电脑上都出现过（AMD 和 Intel 处理器、16 GB 和 32 GB 内存、Series X 和 Series S）。
+- **相关报告：** #790、#1100。
+
+---
+
+**QQ 交流群：913918345**

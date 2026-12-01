@@ -1,142 +1,109 @@
-# The rig launcher (`Play-MyRig.cmd`, `scripts\play-rig.ps1`)
+# 主力机启动器（`Play-MyRig.cmd`、`scripts\play-rig.ps1`）
 
-A wrapper around `victory.exe play` that looks at the PC first and starts the game with settings
-worked out for it. It changes nothing in the layer or in the title's files: it picks options and
-`--set` switches, checks what made earlier runs fail, and watches the game's process while it runs.
+它是 `victory.exe play` 外面的一层包装：先看这台电脑的情况，再按算出来的设置启动游戏。它不改兼容层，也不改游戏文件：它只是挑选项和 `--set` 开关、检查上次为什么失败，并在运行期间盯着游戏进程。
 
 ```powershell
-.\Play-MyRig.cmd                                    # double click: checks, then plays
-.\scripts\play-rig.ps1 -Exe 'D:\MyDump\game_scarlett_master.exe'   # once; the path is remembered
-.\scripts\play-rig.ps1 -Check                       # the checks, the settings and the command only
-.\scripts\play-rig.ps1 -Summary                     # the newest run's log: fps, stalls, memory, crash
+.\Play-MyRig.cmd                                    # 双击：先检查，再开玩
+.\scripts\play-rig.ps1 -Exe 'D:\MyDump\game_scarlett_master.exe'   # 只需一次，路径会被记住
+.\scripts\play-rig.ps1 -Check                       # 只做检查、显示设置和命令
+.\scripts\play-rig.ps1 -Summary                     # 最近一次运行的日志：帧率、卡顿、内存、崩溃
 ```
 
-It was built on, and for, this PC:
+它是在这台电脑上、为这台电脑写出来的：
 
 | | |
 |---|---|
-| CPU | Intel Core i5-13600K: 6 fast cores (12 threads) and 8 slow cores |
-| GPU | GeForce RTX 4080 16 GB, driver 621.40 |
-| RAM | 32 GB DDR5 (at 4800 MT/s; the sticks are rated 5600) |
-| Windows | Windows 10 22H2 (build 19045), D3D12 Agility runtime 1.614 beside victory.exe |
-| Disk | the dump on an NVMe drive |
-| Display | 2560x1440 at 240 Hz, hardware-accelerated GPU scheduling on |
+| CPU | Intel Core i5-13600K：6 个快核（12 线程）+ 8 个慢核 |
+| 显卡 | GeForce RTX 4080 16 GB，驱动 621.40 |
+| 内存 | 32 GB DDR5（跑在 4800 MT/s；条子标称 5600） |
+| 系统 | Windows 10 22H2（构建 19045），`victory.exe` 旁的 D3D12 Agility 运行时 1.614 |
+| 磁盘 | 游戏副本在 NVMe 上 |
+| 显示 | 2560x1440 @ 240 Hz，硬件加速 GPU 计划已开 |
 
-Everything it decides is read from the PC at each start, so it also picks sensible settings
-elsewhere, but the measured basis below is from this one.
+它每次启动都从电脑读取信息再决定，所以在别的机器上也能挑出合理的设置；但下面列出的实测依据来自这一台。
 
-## What two runs on this PC showed
+## 这台电脑上两次运行暴露的问题
 
-Both runs used `victory.exe` on its own (Series X, native 1440p, DLSS Quality, no frame generation).
+两次都用单独的 `victory.exe`（Series X、原生 1440p、DLSS Quality、不开帧生成）。
 
-1. **It ran out of memory to commit.** Six seconds in, the layer warned of host memory pressure with
-   3.9 GB of commit left (Windows' commit limit is RAM plus page file: 47.8 GB here, with a fixed
-   16 GB page file, and about 20 GB already taken by other programs). Two minutes later, 89
-   `no shared buffer ... 0x8007000E` warnings ended in `a host command list did not close`, and
-   the run was over. This is the failure in [windows-memory.md](windows-memory.md).
-2. **It sat at 2-3 frames a second after loading into the world** for about 30 s, with the card
-   about 9 % busy. The driver was building the world's pipelines for the first time (the log's
-   pipeline library: 662 made at the end). A shader preload builds them ahead.
+1. **提交内存不够用了。** 六秒后兼容层就警告宿主内存压力，只剩 3.9 GB 可提交（Windows 的提交上限 = 内存 + 页面文件：这里是 47.8 GB，固定 16 GB 页面文件，而已经有约 20 GB 被其他程序占着）。两分钟后，89 条 `no shared buffer ... 0x8007000E` 警告以 `a host command list did not close` 收尾，运行结束。这就是 [windows-memory.md](windows-memory.md) 里说的那种失败。
+2. **进世界后卡在每秒 2–3 帧**约 30 秒，显卡占用只有 9 % 左右。驱动在第一次构建这个世界的管线（日志里的管线库：结束时共 662 条）。着色器预加载可以提前把它们建好。
 
-## What it does about it
+## 它怎么处理
 
-| On this PC | Why |
+| 在这台电脑上做什么 | 为什么 |
 |---|---|
-| Stops before starting if a `victory.exe` is still running, and offers to end it | the F1 menu's SAVE AND RESTART can leave one behind without a window, holding its memory |
-| Checks free commit: wants about 32 GB, lists what holds the most if there is less | the crash above |
-| `VICTORY_PIPELINE_WORKERS=4` under 32 GB free, `2` under 26 GB (the layer's own choice here: 8) | the 32 GB reports in windows-memory.md ran out while pipelines were being made; fxceless #777 throttles the same workers. A preload leaves few to make in play |
-| Recommends a page file that puts the commit limit at RAM + 32 GB (here: 32,768 MB or "System managed") | a change only you make: sysdm.cpl, then a restart |
-| Preloads shaders (`play --preload`) once for each victory.exe and graphics driver, asked first | the 2-3 fps stretch above; both change what the pipelines are |
-| DLSS frame generation 2x | an RTX 40 with GPU scheduling on; the layer renders near 30 fps, so this is where smoothness comes from |
-| `VICTORY_TEXTURE_ROOM_PERCENT=84` | the launcher's 80 keeps a fifth of the card's budget for frame generation, sized for a 12 GB card; it needs about 2 GB, so a 16 GB card keeps 2.4 GB and gives the rest to textures |
-| Series X at native 1440p, DLSS Quality, no frame cap | the monitor is 2560x1440 at 240 Hz |
-| Makes the window borderless full screen 15 s after the game's log shows frames being presented, and again after an F1 restart (done 3 s after the window appeared, a start froze in its DirectStorage set-up; `-NoFullscreen` leaves the window alone) | the layer fits its window inside the screen (2488x1400 here), which scales a 2560x1440 picture down; full screen shows it pixel for pixel. Frame generation also needs the window in focus |
-| Writes a summary after each run and a line in `%LOCALAPPDATA%\victory\rig-runs.csv` | so a change of settings can be measured, not guessed |
+| 如果有 `victory.exe` 还在跑就先不启动，并提议结束它 | F1 菜单里的 SAVE AND RESTART 可能留下一个没有窗口的进程，一直占着内存 |
+| 检查可用提交量：希望有约 32 GB，不够就列出谁占得最多 | 上面那次崩溃 |
+| 可用 32 GB 以下时 `VICTORY_PIPELINE_WORKERS=4`，26 GB 以下时 `2`（兼容层自己这里选的是 8） | windows-memory.md 里那些 32 GB 的报告都是在建管线时耗尽的；fxceless #777 限制的也是这些工作线程。预加载之后游玩中要建的管线就很少了 |
+| 建议把页面文件调到让提交上限达到 内存 + 32 GB（这里即 32,768 MB 或「系统托管」） | 这一步只能你自己做：sysdm.cpl，然后重启 |
+| 每个 `victory.exe` 与显卡驱动组合预加载一次着色器（`play --preload`），先问你 | 上面那段 2–3 帧的卡顿；这两者一变，管线就不一样 |
+| DLSS 帧生成 2 倍 | RTX 40 且开了 GPU 计划；兼容层渲染接近 30 帧，流畅度就靠它 |
+| `VICTORY_TEXTURE_ROOM_PERCENT=84` | 启动器默认的 80 会给帧生成留显卡预算的 1/5，那是按 12 GB 卡定的；它实际只需约 2 GB，所以 16 GB 卡留 2.4 GB 就够，剩下的给贴图 |
+| Series X、原生 1440p、DLSS Quality、不锁帧 | 显示器是 2560x1440 @ 240 Hz |
+| 游戏日志显示开始出帧 15 秒后把窗口改成无边框全屏，F1 重启后再来一次（窗口出现后 3 秒做，有一次启动卡在 DirectStorage 初始化；`-NoFullscreen` 则不动窗口） | 兼容层把窗口塞在屏幕内（这里是 2488x1400），会把 2560x1440 的画面缩下去；全屏才能逐像素显示。帧生成也需要窗口有焦点 |
+| 每次运行后写一份摘要，并在 `%LOCALAPPDATA%\victory\rig-runs.csv` 记一行 | 这样改设置可以测量，而不是靠猜 |
 
-The settings go to `victory.exe play` as options and `--set` switches, so the F1 menu's SAVE AND
-RESTART keeps them. What the F1 menu saved still wins over the options, as at every start.
+这些设置以选项和 `--set` 开关的形式交给 `victory.exe play`，所以 F1 菜单里的 SAVE AND RESTART 会保留它们。F1 保存过的值仍然优先，跟每次启动时一样。
 
-It also notes what only you can change: XMP/EXPO off in the BIOS (memory speed matters to this
-CPU-bound layer), a power-saving plan, the game on a hard disk or SATA drive.
+它还会提示那些只有你能改的事：BIOS 里 XMP/EXPO 没开（这个兼容层受 CPU 限制，内存速度有影响）、省电电源计划、游戏装在机械盘或 SATA 盘上。
 
-## The fast and slow cores (`-Cores pcores`)
+## 快核与慢核（`-Cores pcores`）
 
-The layer already keeps its own threads that a frame waits for on the fast cores
-(`VICTORY_FAST_CORES`, `crates\victory-gpu\src\cores.rs`; the log says `fast=12 of=20` here).
-The title's own threads are left to Windows, and Windows 10 has no Thread Director to steer them.
+兼容层已经把自己那些「一帧要等」的线程固定在快核上（`VICTORY_FAST_CORES`，`crates\victory-gpu\src\cores.rs`；这里日志显示 `fast=12 of=20`）。游戏自己的线程交给 Windows，而 Windows 10 没有 Thread Director 来引导它们。
 
-`-Cores pcores` sets the game process's default CPU sets to the fast cores, so that every thread that
-picks none of its own prefers them: the title's, and also the layer's pipeline, streaming and
-list-translating workers. It is a preference, not a hard affinity mask. It is off by default because
-`cores.rs` measured the opposite for the list-translating threads (more threads than the fast cores
-run at once, with the slow cores idle), and it is not measured on this PC yet. Compare it:
+`-Cores pcores` 把游戏进程的默认 CPU 集合设为快核，于是所有没自己指定亲和性的线程都优先进快核：游戏自己的线程，也包括兼容层的管线、流式加载和命令列表翻译线程。这是偏好，不是硬亲和掩码。默认关闭，因为 `cores.rs` 在列表翻译线程上测到的结论相反（同时运行的线程数比快核还多，慢核反而闲着），而且在这台电脑上还没实测过。要对比：
 
 ```powershell
-.\scripts\play-rig.ps1                  # play the same stretch, then
-.\scripts\play-rig.ps1 -Cores pcores    # the same stretch again
+.\scripts\play-rig.ps1                  # 跑同一段，然后
+.\scripts\play-rig.ps1 -Cores pcores    # 同样再跑一次
 Import-Csv $env:LOCALAPPDATA\victory\rig-runs.csv | Format-Table
 ```
 
-Or let the launcher alternate for you and keep the score:
+或者让启动器替你交替跑并记分：
 
 ```powershell
-.\scripts\play-rig.ps1 -Try cores      # each start takes the variant with fewer runs so far
-.\scripts\play-rig.ps1 -Try room       # texture room: the launcher's 80 % against the 16 GB card's 84 %
-.\scripts\play-rig.ps1 -Compare        # medians by settings, a verdict once each side has three runs
+.\scripts\play-rig.ps1 -Try cores      # 每次启动选目前跑得少的那个变体
+.\scripts\play-rig.ps1 -Try room       # 贴图额度：启动器默认 80 % 对比 16 GB 卡的 84 %
+.\scripts\play-rig.ps1 -Compare        # 按设置取中位数，双方各满三次后给结论
 ```
 
-`-Compare` counts only runs with a minute or more in the game, calls a difference under 3 % of median
-fps noise, and also reports how much of Windows' commit the game took (free at the start minus the least
-free while it ran, sampled every 5 s). That is what the 32 GB / 26 GB thresholds above should be checked
-against: they came from one crashed run.
+`-Compare` 只统计在游戏里待了一分钟以上的运行，把小于中位帧率 3 % 的差异视为噪声，还会报告游戏吃掉了多少 Windows 提交量（开始时可用量 减去 运行期间采样到的最低可用量，每 5 秒一次）。上面那两个 32 GB / 26 GB 阈值就该拿这个来校准：它们来自一次崩溃的运行。
 
-The summary's numbers come from the layer's own once-a-second frame-time lines. Seconds drawn faster
-than 125 frames a second (menus, loading screens) are left out; "under 10 fps" counts the stalls.
+摘要里的数字取自兼容层自己每秒一行的帧时间记录。高于每秒 125 帧的秒（菜单、加载画面）被排除在外；「低于 10 帧」计入卡顿。
 
-## Live watch (`scripts\watch-rig.ps1`, or `-Watch`)
+## 实时监视（`scripts\watch-rig.ps1`，或 `-Watch`）
 
-Read-only, at below-normal priority, every 5 s: the newest play log, Windows' commit, the game's
-processes and `nvidia-smi`. Every minute (`-ReportEvery`) a line with rendered fps (median and slowest
-5 %), seconds under 10 fps, commit free, the game's memory and CPU, GPU load, VRAM, temperature and power;
-while the shader preload runs, its progress instead. At once (and not more than every minute or two):
-commit under 5 GB, the layer's memory-pressure and out-of-memory lines, errors in the log, 15 s under
-10 fps, the GPU at 84 C, and a hang: the game's log still for 60 s (not with `VICTORY_LOG=warn`) or
-Windows finding its window not responding for 15 s. When the game has ended, one line for the whole run.
+只读、低于普通优先级、每 5 秒一次：最新的运行日志、Windows 提交量、游戏进程和 `nvidia-smi`。每分钟（`-ReportEvery`）输出一行：渲染帧率（中位数与最慢的 5 %）、低于 10 帧的秒数、可用提交量、游戏内存与 CPU、显卡负载、显存、温度和功耗；着色器预加载期间则改为输出其进度。一旦发生（且每分钟不超过一两次）：提交量低于 5 GB、兼容层的内存压力与 out-of-memory 行、日志中的错误、连续 15 秒低于 10 帧、显卡到 84 度、以及卡死（游戏日志 60 秒没动，`VICTORY_LOG=warn` 时不算；或 Windows 判定其窗口 15 秒无响应）。游戏结束后输出一行总结。
 
-## Processes left behind
+## 被留下的进程
 
-Before a start the launcher lists every `victory.exe` with what it is: the game (`play` / `run`), the
-shader preload, or one of its pipeline workers (`warm`). It offers to end only those left behind: a game
-without a window, or a preload or worker whose parent process is gone (a closed window or a killed
-preload leaves those). A game with its window, or a preload or warm run whose parent still runs, is
-listed but left alone: it may be someone's work in progress.
+启动前，启动器会列出每个 `victory.exe` 及其身份：游戏（`play` / `run`）、着色器预加载，或它的某个管线工作线程（`warm`）。它只提议结束那些真正被遗留的：没有窗口的游戏，或父进程已消失的预加载/工作线程（窗口被关掉、预加载被杀，都会留下这种）。有窗口的游戏、父进程还在的预加载或 warm 运行，只列出、不动：那可能是别人正在做的事。
 
-## Tests
+## 测试
 
 ```powershell
-Invoke-Pester .\scripts\tests      # Pester 3.4 (Windows 10's own) or later 3.x / 4.x; about 3 minutes
+Invoke-Pester .\scripts\tests      # Pester 3.4（Windows 10 自带）或更新的 3.x / 4.x；约 3 分钟
 ```
 
-They run the launcher and the watcher as separate processes against a stand-in `victory.exe` compiled
-for the purpose, in a temporary `VICTORY_HOME`: no game files, and nothing of a real setup is read or
-changed. Covered: the log summary (crash, close, menus left out), `-Compare` (verdict, noise, too few
-runs), `-Set` with commas, `-Check` starting nothing, processes left behind vs work in progress, the
-preload's exit code (stopped early, done), the skip choice, the runs file's new columns with older rows
-kept, and the watcher's end-of-run line. Not covered: the real game, the window changes and the
-fast-core preference (see above for those).
+它们把启动器和监视器作为独立进程，对专门编译的替身 `victory.exe` 运行，使用临时的 `VICTORY_HOME`：不碰游戏文件，也不读取或改动任何真实配置。覆盖范围：日志摘要（崩溃、关闭、排除菜单）、`-Compare`（结论、噪声、运行次数太少）、带逗号的 `-Set`、`-Check` 不启动任何东西、被遗留进程与进行中的工作、预加载的退出码（提前停止、正常完成）、跳过选项、运行记录文件新增列且保留旧行、以及监视器的运行结束行。未覆盖：真实游戏、窗口切换和快核偏好（见上文）。
 
-## Options
+## 选项
 
-| Option | What |
+| 选项 | 说明 |
 |---|---|
-| `-Exe`, `-Victory` | the title's exe and victory.exe; remembered in `%LOCALAPPDATA%\victory\rig-launcher.json` |
-| `-Check` | checks, settings and the command, nothing started |
-| `-Summary [-Log <file>]` | a run's summary only |
-| `-Cores layer` / `pcores` | see above |
-| `-Dlss`, `-Res`, `-FrameGen 0..6`, `-NoFrameGen`, `-SeriesS`, `-Fps` | override what it picked |
-| `-Preload auto` / `yes` / `no` | the shader preload. Auto asks yes / no this time / skip for this version (remembered). It counts as done only when victory.exe's preload process exits with 0; stopped early, the next start says how many pipelines are built and offers to go on |
-| `-Try cores` / `room`, `-Compare` | A/B tests and their comparison (above) |
-| `-NoFullscreen` | leave the window as the layer makes it |
-| `-Watch` | a second window with `scripts\watch-rig.ps1` (below) |
-| `-Set VICTORY_X=1` | add or override any switch (`-Set "VICTORY_A=1,VICTORY_B=2"` from cmd) |
-| `-Yes` | take the default answer to every question |
+| `-Exe`、`-Victory` | 游戏的 exe 与 victory.exe；记在 `%LOCALAPPDATA%\victory\rig-launcher.json` |
+| `-Check` | 只做检查、显示设置和命令，不启动 |
+| `-Summary [-Log <文件>]` | 只看某次运行的摘要 |
+| `-Cores layer` / `pcores` | 见上文 |
+| `-Dlss`、`-Res`、`-FrameGen 0..6`、`-NoFrameGen`、`-SeriesS`、`-Fps` | 覆盖它挑的值 |
+| `-Preload auto` / `yes` / `no` | 着色器预加载。auto 会问：是 / 这次跳过 / 本版本都跳过（会记住）。只有 victory.exe 的预加载进程以 0 退出才算完成；提前停止的话，下次启动会告诉你已建了多少管线并提议继续 |
+| `-Try cores` / `room`、`-Compare` | A/B 测试与对比（见上文） |
+| `-NoFullscreen` | 窗口保持兼容层给的样子 |
+| `-Watch` | 另开一个窗口跑 `scripts\watch-rig.ps1` |
+| `-Set VICTORY_X=1` | 追加或覆盖任意开关（在 cmd 里用 `-Set "VICTORY_A=1,VICTORY_B=2"`） |
+| `-Yes` | 所有提问都取默认答案 |
+
+---
+
+**QQ 交流群：913918345**
