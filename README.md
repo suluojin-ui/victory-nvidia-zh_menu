@@ -1,7 +1,7 @@
 # VIctory on NVIDIA · 简体中文汉化版
 
 > **交流群：QQ 913918345** ｜ 汉化与分发包发布、问题反馈、配置交流都在这里。
-> 上游项目：[trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)
+> 代码基座：[readmet3xt-lab/foxhound](https://github.com/readmet3xt-lab/foxhound)（2026-11-26 起） ｜ 仓库 fork 自 [trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)，已不再跟随其主线
 
 > **遇到问题要反馈？** 请把出问题那次运行的**两份日志都**附上。没有日志我们只能猜。
 > 把 `%LOCALAPPDATA%` 粘贴到文件资源管理器地址栏即可进入下面这些默认路径。如果设了
@@ -35,7 +35,7 @@
 
 **最省事的方式：一个文件，什么都不用编译**
 
-1. 从[最新 release](https://github.com/trustno1-coder/VIctory-NVIDIA/releases/latest) 下载 `victory.exe`。
+1. 从[本仓库 release](https://github.com/suluojin-ui/victory-zh/releases/latest) 下载 `victory.exe`（没有可用包时，用上游 [VIctory-NVIDIA 的发布页](https://github.com/trustno1-coder/VIctory-NVIDIA/releases/latest)，把 `victory.exe` 换成汉化版即可，其余文件通用）。
 2. 把它放进**你自己的** Xbox Series 版 v1.0.2.1 游戏副本目录，和 `game_scarlett_master.exe` 放在一起。
 3. 双击运行。Windows 可能提示发布者未知（文件没签名）：点「更多信息」，再点「仍要运行」。
 
@@ -86,8 +86,8 @@ F1 里 **CONTROLS** 可选 Auto、Keyboard、Gamepad、DualSense (Native)，改�
 先装 [Rust](https://rustup.rs) 和带「使用 C++ 的桌面开发」的 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)，然后在 PowerShell 里：
 
 ```powershell
-git clone https://github.com/trustno1-coder/VIctory-NVIDIA
-cd VIctory-NVIDIA
+git clone https://github.com/suluojin-ui/victory-zh
+cd victory-zh
 .\Get-NVIDIA-DLSS.cmd
 powershell -ExecutionPolicy Bypass -File scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
@@ -241,8 +241,8 @@ foxhound 自己在 RTX 4070 SUPER 上的测量数据在它的 README 里。
 翻译后的着色器需要支持 Shader Model 6.6 且能直接索引描述符堆的 D3D12 运行时和显卡驱动。世界中有部分区域用 mesh shader 绘制，也需要 GPU 支持（`D3D12_OPTIONS7`）。GeForce RTX 20 及以后支持该特性；GeForce GTX 10 系即使装了 Agility SDK 也不支持。
 
 ```powershell
-git clone https://github.com/trustno1-coder/VIctory-NVIDIA
-cd VIctory-NVIDIA
+git clone https://github.com/suluojin-ui/victory-zh
+cd victory-zh
 copy victory.example.toml victory.toml      # 然后把 game_dir 设成你的游戏副本目录（不能在本目录内）
 .\Get-NVIDIA-DLSS.cmd                        # 只需一次：NVIDIA 的 DLSS 和帧生成文件，约 70 MB
 .\Get-D3D12.cmd                              # 只需一次，仅 Windows 10：微软较新的 Direct3D 12 运行时，约 22 MB
@@ -316,4 +316,4 @@ GPL-3.0-or-later，与 VIctory、foxhound 一致。见 [LICENSE](LICENSE)；唯�
 
 ---
 
-**QQ 交流群：913918345** ｜ 汉化：suluojin-ui ｜ 上游：[trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)
+**QQ 交流群：913918345** ｜ 汉化：suluojin-ui ｜ 基座：[readmet3xt-lab/foxhound](https://github.com/readmet3xt-lab/foxhound) ｜ fork 自 [trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)
