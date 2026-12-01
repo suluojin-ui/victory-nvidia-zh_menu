@@ -35,7 +35,7 @@
 
 **最省事的方式：一个文件，什么都不用编译**
 
-1. 从[本仓库 release](https://github.com/suluojin-ui/victory-zh/releases/latest) 下载 `victory.exe`（没有可用包时，用上游 [VIctory-NVIDIA 的发布页](https://github.com/trustno1-coder/VIctory-NVIDIA/releases/latest)，把 `victory.exe` 换成汉化版即可，其余文件通用）。
+1. 拿一个 `victory.exe`：自己按下文编译，或到 QQ 群 913918345 里取现成的包。本仓库不提供 release 下载。它是单个可执行文件，其余配置和依赖在首次启动时自己下载。
 2. 把它放进**你自己的** Xbox Series 版 v1.0.2.1 游戏副本目录，和 `game_scarlett_master.exe` 放在一起。
 3. 双击运行。Windows 可能提示发布者未知（文件没签名）：点「更多信息」，再点「仍要运行」。
 
@@ -45,7 +45,7 @@
 - 设置、存档、缓存、日志以及 NVIDIA 和 AMD 的文件都放在 `%LOCALAPPDATA%\victory` 下。唯一例外是 Windows 10：它自带的 Direct3D 12 只支持到 Shader Model 6.5，而游戏翻译后的着色器需要 6.6。没有 6.6 游戏会黑屏，几秒内退出。所以 Win10 首次启动会提示获取微软较新的 Direct3D 12 运行时（D3D12 Agility SDK，`D3D12Core.dll`，从 nuget.org 下，约 22 MB），放进 `victory.exe` 旁边的 `D3D12` 目录。`victory.exe get-d3d12` 可以手动做，`Get-D3D12.cmd` 用于自己编译的版本（放到 `target\release\D3D12`），`scripts\play-foxhound.ps1`（以及 `play-nvidia.ps1`、`PLAY_FRAMEGEN.cmd`）在目录缺失且没有设备支持 SM 6.6 时会自动跑它。文件会校验微软签名和测试过的 SHA-256。Windows 11 继续用系统自带的运行时。如果已经有 `D3D12` 目录（比如来自整合包或其他教程，1.618、1.620 版），则按其 `D3D12Core.dll` 的版本使用；v2026.11.27.6 之前那个版本必须是 1.614，否则 Windows 会以 `0x887E0003` 拒绝 Direct3D 12（.4 和 .5 里的修复没有生效）。
 - 想换盘：在 PowerShell 里设 `$env:VICTORY_HOME = 'E:\VIctory Data'`，然后在同一个窗口跑 `.\victory.exe config` 检查缓存和存档目录。要长期生效就执行 `setx VICTORY_HOME "E:\VIctory Data"`，再从开始菜单开一个新终端。路径要用绝对路径，且不能在仓库目录里。VIctory 会自动建缺失的目录。已有文件留在原位。想继续用旧存档，就在游戏关闭时把 `data` 目录拷过去，或者把 `VICTORY_DATA_DIR` 指向旧目录。
 - `VICTORY_CACHE_DIR` 和 `VICTORY_DATA_DIR` 分别覆盖 `victory.toml` 里 `[paths]` 对应的项。这两项优先级高于 `VICTORY_HOME` 下的 `cache`、`data` 默认值。Pareto 启动器用 `cache-pareto`，除非设了 `VICTORY_CACHE_DIR`。显卡驱动和第三方 SDK 各自管理自己的内部缓存，互不相干。
-- 需要 Windows 10 或 11、32 GB 以上内存、SSD，以及装了较新驱动的 NVIDIA GeForce RTX 显卡。本仓库和 release 里**不含任何游戏文件**。
+- 需要 Windows 10 或 11、32 GB 以上内存、SSD，以及装了较新驱动的 NVIDIA GeForce RTX 显卡。本仓库和分发包里**不含任何游戏文件**。
 - **每个新版本首次启动都要先编译全部着色器。** 新的 `victory.exe` 开着 DLSS 帧生成时，首次启动大约只有 14 帧，之后恢复正常。所以首次启动会在游戏出第一帧之前把所有着色器翻译并编译完，命令行里会说明进度，然后按正常帧率游玩。这要花点时间，但同一版本不会再来一次（标记留在 `%LOCALAPPDATA%\victory\warmed`）。旧行为（先玩十秒再重启游戏）仍然保留：`--set VICTORY_WARMUP_RESTART=10`。
 - <a id="mfg-unlocker"></a>**RTX 20 / 30 显卡：可以通过 [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) 模组开 DLSS 多帧生成（MFG）。** 本分支支持加载它，但模组是别人写的：既不是 NVIDIA 做的（NVIDIA 的 DLSS 帧生成只给 RTX 40 及以后），也不是本分支做的，我们也没在 RTX 20/30 上实测过。它是一个选项，默认关闭：**F1 → MFG UNLOCKER → ON**，然后重启。打开后，下次启动会自动从模组自己的 GitHub release 下载（v1.7.2，约 5 MB，会和作者公布的 SHA-256 校验）到 `%LOCALAPPDATA%\victory\mfg-unlocker`，之后每次启动都加载。不会改名或复制任何东西。脚本启动器（`scripts\play-foxhound.ps1`，以及通过它的 Steam）也会加载；以前只有 `victory play` 会，所以从脚本启动时只有开关、没有模组。它解锁的是 DLSS 帧生成，所以**必须开着 DLSS，并且 FRAME GENERATION 设为 2X 或更高**；帧生成关着、或者选了 FSR 3 时，模组会被跳过而不是白加载，启动提示会说明。生成的帧只出现在游戏本体画面里，且窗口要有焦点——标题画面和加载时不出现。启动提示会显示 `FRAME GEN: DLSS, UNLOCKED BY A MOD`。RTX 20/30 首次启动也会问一次（默认选否，除非你输入 y）。`victory.exe get-mfg` 手动下载。模组会在 `victory.exe` 旁边写自己的 `RTXMFG-...` 日志和设置，按 Backspace 打开它的菜单。启动提示显示「UNLOCKED BY A MOD」，日志里也会记录已加载。如果游戏崩溃或帧生成失败，在 F1 里关掉它（或者在 `%LOCALAPPDATA%\victory\victory-settings.txt` 加一行 `VICTORY_MFG_UNLOCKER=`）。这些卡上完全受支持的方式是 FSR 3 帧生成（2 倍）。把模组的 `winmm.dll` 版本放在 `victory.exe` 旁边也仍然可用。
 - RTX 20/30 还可以跑 [DLSS Enabler](https://www.nexusmods.com/site/mods/757)（同样不是我们的；在 RTX 2080 上用脚本启动器试过）：按 Streamline 的计数能出 2 到 6 倍帧。配置要四步，而且有已知缺陷，见 [docs/dlss.md](docs/dlss.md#rtx-20-and-30-cards-dlss-enabler-a-mod-not-ours)。
