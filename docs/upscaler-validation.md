@@ -1,90 +1,38 @@
-# Deterministic DLSS SR check
+# 确定性的 DLSS SR 校验
 
-`victory upscaler-check --validate --output 1920x1080` runs an original
-synthetic fixture without title files. Set `VICTORY_STREAMLINE_DIR` to an
-official, signed NVIDIA Streamline runtime and `VICTORY_DLSS_MODE` to `dlaa`,
-`quality`, `balanced`, `performance` or `ultraperformance`.
+`victory upscaler-check --validate --output 1920x1080` 会跑一个自带的合成夹具，不需要游戏文件。把 `VICTORY_STREAMLINE_DIR` 指向官方签名的 NVIDIA Streamline 运行时，把 `VICTORY_DLSS_MODE` 设为 `dlaa`、`quality`、`balanced`、`performance` 或 `ultraperformance`。
 
-Unlike the original `--device` smoke check, validation initializes all inputs
-and reads back the entire FP16 output. The fixture has two constant RGB regions
-(0.125/0.25/0.5 and 0.75/0.5/0.25), depth 0.5, zero motion and explicit exposure
-1. The output starts as NaN. Every output RGB component must be finite and in
-[-0.1, 2.0]; means in the outer quarters must match all three reference channels
-within 0.02. Alpha and the split's transition region have no colour oracle.
-The BLAKE3 digest excludes row padding; it is evidence, not a portable expected
-hash across drivers or models.
+与原来的 `--device` 冒烟检查不同，校验会初始化全部输入并回读整个 FP16 输出。夹具有两个恒定 RGB 区域（0.125/0.25/0.5 和 0.75/0.5/0.25），深度 0.5、运动为零、显式曝光 1。输出初始为 NaN。每个输出 RGB 分量必须是有限值且在 [-0.1, 2.0] 内；外侧四分之一区域的三通道均值都必须与参考值相符，误差在 0.02 内。Alpha 以及分割处过渡区没有颜色判据。BLAKE3 摘要不含行填充；它只是证据，不是跨驱动或跨模型可移植的期望哈希。
 
-The requested mode is queried once and its exact SDK-recommended render size
-is used. The check does not query unsupported Ultra Quality. Normal application
-mode selection is unchanged. SR-only validation cannot be combined with
-`--present`, and it does not exercise FG/MFG. Output dimensions are bounded to
-7680 per axis; unsupported SDK sizes fail with a nonzero exit status.
+所请求的模式只查询一次，使用其 SDK 推荐的精确渲染尺寸。检查不查询不受支持的 Ultra Quality。正常的应用模式选择逻辑不变。仅 SR 的校验不能与 `--present` 合用，也不涉及 FG/MFG。输出尺寸每轴限制在 7680 以内；不支持的 SDK 尺寸以非零退出码失败。
 
-## Timing and memory
+## 计时与内存
 
-Default `--iterations 12` performs three warm-up evaluations and nine measured
-evaluations in one process, with resources allocated outside the timed loop.
-Accepted counts are 4 through 48. Each submission is synchronously completed.
-Reported p50/p95 include CPU recording, submission and waiting for GPU
-completion, but exclude texture setup, readback and output validation. These
-are **not GPU timestamp measurements**, throughput estimates or game frame
-times. Initialization and all three warm-up times are reported separately.
-The camera is reset for each evaluation; temporal convergence is not measured.
+默认 `--iterations 12` 在一个进程里做三次预热求值和九次计量求值，资源在计时循环之外分配。可接受的取值是 4 到 48。每次提交都同步完成。报告的 p50/p95 含 CPU 记录、提交和等待 GPU 完成，但不含贴图准备、回读和输出校验。这些**不是 GPU 时间戳测量**、吞吐估计或游戏帧时间。初始化与三次预热的时间单独报告。每次求值都重置相机；不测时域收敛。
 
-The process-local DXGI local/nonlocal budget and usage snapshots before fixture
-allocation and after evaluation include SDK and fixture allocations. They are
-not proof of a leak or of steady-state memory reclamation.
+进程内的 DXGI 本地/非本地预算与用量快照（夹具分配之前与求值之后）包含 SDK 和夹具的分配。它们不能证明泄漏，也不能证明稳态内存回收。
 
-## Failure and lifecycle checks
+## 失败与生命周期检查
 
-Missing runtime, unsupported SR, invalid output, device failure and failed
-shutdown are errors with a nonzero exit status. Successful checks print both
-`Readback PASS` and `Streamline shut down: ok (0)`. The original capability-only
-check now also calls `slShutdown`, without creating a device just to shut down.
-Use a fresh process per invocation: the underlying host/SDK globals do not
-support same-process reinitialization.
+运行时缺失、SR 不受支持、输出非法、设备故障和关闭失败都是错误，返回非零退出码。成功时同时打印 `Readback PASS` 和 `Streamline shut down: ok (0)`。原本只查能力的检查现在也会调用 `slShutdown`，不会为了关闭而特意创建设备。每次调用请用新进程：底层宿主/SDK 全局状态不支持同进程内重新初始化。
 
-For a negative control, set `VICTORY_CHECK_SKIP_EVALUATE=1` and run `--validate`.
-The command still initializes the fixture but skips evaluation; the untouched
-NaN output must fail. Unset it for actual validation. CPU tests also reject flat
-output, poisoned output, wrong channel values and incomplete readbacks.
+做反向对照时，设 `VICTORY_CHECK_SKIP_EVALUATE=1` 再跑 `--validate`。命令仍会初始化夹具但跳过求值；未触碰的 NaN 输出必须失败。实际校验时不要设它。CPU 测试也会拒绝平坦输出、被污染的输、错误的通道值和不完整的回读。
 
-This is a bounded SR data-path and coarse colour-reference check. It does not
-validate moving scenes, jitter conventions, edge reconstruction, presentation,
-temporal image quality, device-loss recovery or compatibility with any title.
+这是有边界的 SR 数据通路与粗粒度色彩参考检查。它不校验运动场景、抖动约定、边缘重建、呈现、时域画质、设备丢失恢复，也不校验与任何游戏的兼容性。
 
-## Recorded validation (2026-11-28)
+## 已记录的校验（2026-11-28）
 
-On upstream main `64d4931b3dd90305134512b805fc98f04119fb6e`, implementation
-`f9eecdf37fdaaa0f8a2a3012582460c950199e07` was tested on Windows 26300,
-RTX 5090 (driver 621.24), Ryzen 9 9950X3D, Streamline 2.14.16 / NGX 310.9.16
-(official release; all 16 runtime DLL signatures valid).
+在上游 main `64d4931b3dd90305134512b805fc98f04119fb6e` 上，实现 `f9eecdf37fdaaa0f8a2a3012582460c950199e07` 在 Windows 26300、RTX 5090（驱动 621.24）、Ryzen 9 9950X3D、Streamline 2.14.16 / NGX 310.9.16（官方发布版；16 个运行时 DLL 签名全部有效）上测试。
 
-- 1920x1080, 2560x1440 and 3840x2160, each with DLAA, Quality, Balanced,
-  Performance and Ultra Performance: 15/15 passes, 12 evaluations per run.
-- Two additional 1080p Quality processes passed: 17 successful processes and
-  204 evaluations total, final full-output readback per process. All successful
-  processes shut down cleanly, without runtime WARN/ERROR messages or timeouts.
-- Missing runtime and skipped evaluation each returned 1 as expected. The latter
-  detected NaN at pixel 0 and still shut down cleanly. Capability-only query
-  returned 0 and reported successful shutdown. All 20 case expectations passed.
-- The three independent 1080p Quality readbacks had identical BLAKE3
-  `66afde1c27fdb5af577813bbb2951134bb6c69da3dbf5e129affffa7adf39d75`.
-  Their synchronized host p50/p95 milliseconds were 0.585/0.832, 0.537/0.617
-  and 0.545/0.608. These nine-sample measurements are not comparative FPS claims.
-- The 15-case matrix's p50 values ranged from 0.484 to 1.108 ms. Initialization
-  was about 9.9–10.0 seconds; first evaluation/model startup is reported separately
-  and excluded from those p50s. This change amortizes setup within the probe; it
-  does not claim to accelerate NVIDIA's initialization or application rendering.
-- `cargo test -p victory-gpu --lib --locked streamline:: -- --test-threads=1`:
-  15 passed, including two new checker tests. Scoped all-targets Clippy exited 0
-  with existing warnings, none in the new probe modules. Asset policy passed.
+- 1920x1080、2560x1440、3840x2160，各配 DLAA、Quality、Balanced、Performance 和 Ultra Performance：15/15 通过，每次运行 12 次求值。
+- 另有两个 1080p Quality 进程通过：共 17 个成功进程、204 次求值，每个进程末尾做完整输出回读。所有成功进程都干净关闭，没有运行时 WARN/ERROR，也没有超时。
+- 运行时缺失与跳过求值各返回 1，符合预期。后者在第 0 个像素检出 NaN，并且仍干净关闭。仅查能力的查询返回 0 并报告关闭成功。20 个用例的预期全部成立。
+- 三次独立的 1080p Quality 回读的 BLAKE3 完全相同：`66afde1c27fdb5af577813bbb2951134bb6c69da3dbf5e129affffa7adf39d75`。它们同步的宿主 p50/p95 毫秒数为 0.585/0.832、0.537/0.617 和 0.545/0.608。这些九次采样的测量不是可比的 FPS 结论。
+- 15 个用例的矩阵 p50 在 0.484 到 1.108 ms 之间。初始化约 9.9–10.0 秒；首次求值/模型启动单独报告，不计入那些 p50。这一改动把初始化开销摊薄进探针里；它并不声称能加速 NVIDIA 的初始化或应用渲染。
+- `cargo test -p victory-gpu --lib --locked streamline:: -- --test-threads=1`：15 个通过，含两个新的检查器测试。限定范围的全目标 Clippy 退出码 0，带有既有警告，新探针模块里没有。素材政策检查通过。
 
-Related #237 addresses FG option switching and refusal messages. This change
-does not include those fixes. A merge-tree check against #237 retained only its
-existing conflict with main in `streamline/fsr.rs`; the probe reads shared plan
-state so it does not depend on #237's changed initialization return type.
-After that return-type decoupling, the final source was rebuilt: all 15 focused
-unit tests passed again, and a fresh 1080p Quality process passed 12 evaluations,
-full readback (the same digest above) and shutdown. The full 15-mode/size matrix
-was not repeated for this capability-state lookup change.
+相关的 #237 处理 FG 选项切换与拒绝信息。本次改动不含那些修复。对 #237 的 merge-tree 检查显示，它只保留了一个与 main 的既有冲突，位于 `streamline/fsr.rs`；探针读取共享的计划状态，因此不依赖 #237 改过的初始化返回类型。在把返回类型解耦之后，最终源码重新构建：15 个定点单元测试再次全部通过，一个新的 1080p Quality 进程通过 12 次求值、完整回读（上面的同一摘要）和关闭。这次能力状态查表改动没有重跑完整的 15 模式/尺寸矩阵。
+
+---
+
+**QQ 交流群：913918345**

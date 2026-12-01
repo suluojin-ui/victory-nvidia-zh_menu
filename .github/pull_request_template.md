@@ -1,21 +1,23 @@
-<!-- Thanks for the pull request. Please label it (pr-fix, pr-feature, pr-performance,
-pr-diagnostics, pr-refactor, pr-docs or pr-tests, plus the area labels), or put the label
-in the title, like [pr-fix]. -->
+<!-- 感谢提交 pull request。请给它打标签（pr-fix、pr-feature、pr-performance、pr-diagnostics、pr-refactor、pr-docs 或 pr-tests，再加上区域标签），或把标签写进标题，比如 [pr-fix]。 -->
 
-Fixes #
+修复 #
 
-## What it changes
+## 改了什么
 
-<!-- What was wrong, and what this does about it. -->
+<!-- 原来哪里不对，这个改动怎么处理它。 -->
 
-## How it was tested
+## 怎么测的
 
-- GPU and profile (Series X or S, resolution, DLSS, frame generation, ray tracing):
-- Before:
-- After:
-- For shader changes, the wave sizes tested (32 and/or 64 lanes):
-- `cargo test` passed for the crates it touches: yes / no
+- 显卡与档位（Series X 或 S、分辨率、DLSS、帧生成、光追）：
+- 改前：
+- 改后：
+- 涉及着色器改动时，测过的 wave 尺寸（32 和/或 64 lane）：
+- 它涉及的 crate 的 `cargo test` 通过：是 / 否
 
-## Checked for overlap
+## 查过是否重复
 
-- [ ] I searched the open pull requests for the same issue and for the files this touches. Related: #
+- [ ] 我在开放的 pull request 里搜过同一个问题和这次涉及的文件。相关：#
+
+---
+
+**QQ 交流群：913918345**

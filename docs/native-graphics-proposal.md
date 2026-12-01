@@ -1,36 +1,26 @@
-# Native Graphics controls proposal
+# 原生图形选项设计提案
 
-VIctory-NVIDIA's F1 menu already gives players a way to change graphics
-and diagnostics options while the game is open. A native Graphics row
-would give players a second way to reach common settings through the game's
-own keyboard and controller navigation.
+VIctory-NVIDIA 的 F1 菜单已经给了玩家在游戏运行时改画面和诊断选项的入口。如果再做一个原生 Graphics 行，玩家就能用游戏自带的键盘与手柄导航，从第二条路走到常用设置。
 
-| | F1 settings | Native Graphics prototype |
+| | F1 设置 | 原生 Graphics 原型 |
 |---|---|---|
-| Where it opens | VIctory overlay over the game | The game's own Settings → Graphics tab |
-| What it controls | DLSS, frame generation, output size, FPS cap, lighting and diagnostics | Two VIctory-owned rows for Upscaler and Frame generation, beside the restored stock Graphics rows |
-| Applying changes | Some options apply live. Others are saved for restart. | The Upscaler choice is saved and used on the next launch. Frame generation currently saves the choice. |
+| 打开位置 | VIctory 叠在游戏上的浮层 | 游戏自己的 设置 → 图形 页 |
+| 控制内容 | DLSS、帧生成、输出尺寸、帧率上限、光照与诊断 | 两行 VIctory 自有选项（超分、帧生成），放在恢复出来的原版图形行旁边 |
+| 生效方式 | 部分选项立即生效，其他保存后重启生效 | 超分选项保存后下次启动生效。帧生成目前只保存选择 |
 
-The prototype's native navigation, custom option names and persistence have
-been exercised in game on the upstream test build. The option lookup
-cleanup is in local testing. The NVIDIA fork has its own settings and
-renderer, so its native control still needs integration and a title run.
+该原型的原生导航、自定义选项名和持久化已在上游测试构建中实机验证。选项查找的清理正在本地测试。NVIDIA 分支有自己的设置和渲染器，所以它的原生控件仍需接入并实机跑一次。
 
-## First integration
+## 第一步接入
 
-1. Add one opt-in Frame Generation row to the native Graphics tab.
-2. Use the F1 menu's existing setting and apply path for both controls, with
-   live changes when Streamline is ready and the same restart behavior
-   otherwise.
-3. Verify that changing either control updates the other, that the choice
-   survives restart, and that both input methods work.
+1. 在原生 Graphics 页加一行可选的 Frame Generation。
+2. 两个控件都复用 F1 菜单已有的设置与生效路径：Streamline 就绪时立即生效，否则保持相同的重启行为。
+3. 验证改其中任一控件时另一个同步更新、选择能跨重启保留、两种输入方式都可用。
 
-The first integration exercises one VIctory-owned setting. Restored stock
-rows are outside that test.
+第一步接入只涉及一个 VIctory 自有设置。恢复出来的原版行不在这项测试范围内。
 
-## Rust example
+## Rust 示例
 
-The native settings module uses a fieldless enum and one `Choice` implementation per row. The row's labels, option order, default, and config value all come from that type. This example adds the proposed `dlss_frame_generation` field to `Config` and uses the same pattern as the existing `GraphicsUpscaler` and `FrameGeneration` enums.
+原生设置模块对每一行使用一个无字段枚举和一份 `Choice` 实现。该行的标签、选项顺序、默认值和配置值都来自这个类型。下面这个例子给 `Config` 加上提案中的 `dlss_frame_generation` 字段，沿用现有 `GraphicsUpscaler` 与 `FrameGeneration` 枚举的同一套写法。
 
 ```rust
 use crate::settings::{Choice, ConfigKey, Opt, Text};
@@ -70,7 +60,7 @@ impl Choice for DlssFrameGeneration {
 }
 ```
 
-Register `ListSetting::of::<DlssFrameGeneration>()` in the native Graphics section. For this fork, load the typed field from F1's saved value and route the row's commit through a shared F1 setter in `victory-gpu`. The setter needs to save the numeric value to `victory-settings.txt` and update the value F1 displays. Both menus can then read the same choice.
+在原生 Graphics 区块里注册 `ListSetting::of::<DlssFrameGeneration>()`。对本分支来说，从 F1 保存的值载入这个强类型字段，并把该行的提交接到 `victory-gpu` 里一个共用的 F1 setter 上。这个 setter 需要把数值写进 `victory-settings.txt`，同时更新 F1 显示的值。这样两个菜单读到的就是同一个选择。
 
 ```rust
 use std::io;
@@ -92,8 +82,12 @@ fn commit_dlss_frame_generation(
 }
 ```
 
-The launcher already uses `VICTORY_STREAMLINE_DIR` to find the NVIDIA SDK DLLs, including `sl.interposer.dll`, `sl.dlss_g.dll`, and `nvngx_dlssg.dll`. This proposal uses that setup and the existing Streamline multiplier limits. With a live proxy the choice takes effect on the next present. Otherwise the launcher reads it on the next start. [NVIDIA fork DLL setup](https://github.com/trustno1-coder/VIctory-NVIDIA/blob/main/docs/dlss.md#setup)
+启动器已经在用 `VICTORY_STREAMLINE_DIR` 定位 NVIDIA SDK 的 DLL，包括 `sl.interposer.dll`、`sl.dlss_g.dll` 和 `nvngx_dlssg.dll`。本提案沿用这套配置和现有的 Streamline 倍率上限。有实时代理时，选择在下一次 present 时生效；否则启动器下次启动时读取它。[NVIDIA 分支的 DLL 配置](https://github.com/trustno1-coder/VIctory-NVIDIA/blob/main/docs/dlss.md#setup)
 
-[F1 menu implementation](../crates/victory-gpu/src/host/menu.rs) ·
-[Upstream prototype](https://github.com/Marvisak/VIctory/pull/2863) ·
-[Native Graphics design discussion](https://github.com/Marvisak/VIctory/issues/2862)
+[F1 菜单实现](../crates/victory-gpu/src/host/menu.rs) ·
+[上游原型](https://github.com/Marvisak/VIctory/pull/2863) ·
+[原生 Graphics 设计讨论](https://github.com/Marvisak/VIctory/issues/2862)
+
+---
+
+**QQ 交流群：913918345**

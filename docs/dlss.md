@@ -1,387 +1,132 @@
-# DLSS and DLSS Frame Generation (NVIDIA Streamline)
+# DLSS 与 DLSS 帧生成（NVIDIA Streamline）
 
-Two switches, both off by default:
+两个开关，默认都关：
 
-- `VICTORY_DLSS=1`: DLSS Super Resolution does the title's FidelityFX upscaling
-  (its `ffxDispatch`), from the same colour, depth, motion vectors, exposure and
-  reactive mask into the same output, at the same place of the title's command
-  list.
-- `VICTORY_FRAMEGEN=1`: DLSS Frame Generation (2x) on our present, from the depth
-  and motion vectors of the last upscaling submitted before the present.
+- `VICTORY_DLSS=1`：由 DLSS 超分执行游戏原本的 FidelityFX 超分（它的 `ffxDispatch`），输入同样的颜色、深度、运动矢量、曝光和 reactive mask，输出到同一个目标，位置在游戏命令列表的同一个地方。
+- `VICTORY_FRAMEGEN=1`：在我们的 present 上做 DLSS 帧生成（2 倍），用 present 之前最后一次提交的超分所用的深度和运动矢量。
 
-Nothing NVIDIA ships is in this repository. The library is loaded at run time
-from a folder you name; if anything is missing (the folder, a signature, a
-feature on this GPU, the device hand-over), the log says what, and the title's
-own upscaling and our plain present run as before.
+本仓库里没有任何 NVIDIA 发布的文件。运行库在运行时从你指定的文件夹加载；一旦缺东西（文件夹、签名、这张卡上的某个特性、设备交接），日志会说明缺什么，游戏自带的超分和我们的普通 present 照旧运行。
 
-## Setup
+## 配置
 
-1. Download NVIDIA's Streamline SDK release (NVIDIA RTX SDK license) from
-   <https://github.com/NVIDIA-RTX/Streamline/releases> and unpack it outside the
-   repository. Tested: `streamline-sdk-v2.14.16.zip`, unpacked to
-   `C:\dev\sdk\streamline-sdk-v2.14.16`. Its `bin\x64` folder holds what is
-   loaded:
-   - `sl.interposer.dll` (loaded by us; its Authenticode signature is checked),
-   - `sl.common.dll`, `sl.dlss.dll`, `sl.dlss_g.dll`, `sl.reflex.dll`,
-     `sl.pcl.dll` (Streamline's plugins; it checks their NVIDIA signatures),
-   - `nvngx_dlss.dll` (DLSS Super Resolution, 310.x), `nvngx_dlssg.dll` (DLSS
-     Frame Generation).
-   A newer `nvngx_dlss.dll` (the DLSS SDK, <https://github.com/NVIDIA/DLSS>,
-   `lib\Windows_x86_64\rel`) can replace the one in that folder.
-2. `VICTORY_STREAMLINE_DIR=<that bin\x64 folder>`; the default is
-   `C:\dev\sdk\streamline-sdk-v2.14.16\bin\x64`.
-3. Check the PC without the title (a few seconds):
-   - `victory upscaler-check`: Streamline loads, and what this GPU supports.
-   - `victory upscaler-check --device`: the host device is made and handed over
-     to Streamline, DLSS's render sizes for the output are listed, and DLSS runs
-     three times on stand-in textures.
-   - `victory upscaler-check --present`: as `--device`, then three seconds of
-     presents in a window of ours with frame generation on stand-in depth and
-     motion vectors and a stand-in colour without the interface; it reports how
-     many frames frame generation showed and how many presents were tagged
-     with that colour. With a device, the check ends by switching frame
-     generation off, letting the swap chain go and calling `slShutdown`
-     (`VICTORY_CHECK_TEARDOWN=0`: not; the process then fails fast at its
-     exit, code 0xC0000409, which some shells show as 9).
-   - `VICTORY_STREAMLINE_PRESENT=1` with `--present`: DLSS alone, 120
-     upscalings with a present after each through Streamline's proxy of our
-     swap chain (no "presentCommon() was not observed" may follow).
+1. 从 <https://github.com/NVIDIA-RTX/Streamline/releases> 下载 NVIDIA 的 Streamline SDK 发布包（NVIDIA RTX SDK 许可），解压到仓库之外。测过的是 `streamline-sdk-v2.14.16.zip`，解压到 `C:\dev\sdk\streamline-sdk-v2.14.16`。加载的东西都在它的 `bin\x64` 里：
+   - `sl.interposer.dll`（由我们加载，会校验其 Authenticode 签名），
+   - `sl.common.dll`、`sl.dlss.dll`、`sl.dlss_g.dll`、`sl.reflex.dll`、`sl.pcl.dll`（Streamline 的插件；会校验它们的 NVIDIA 签名），
+   - `nvngx_dlss.dll`（DLSS 超分，310.x）、`nvngx_dlssg.dll`（DLSS 帧生成）。
+   更新的 `nvngx_dlss.dll`（来自 DLSS SDK，<https://github.com/NVIDIA/DLSS> 的 `lib\Windows_x86_64\rel`）可以替换该文件夹里的那个。
+2. `VICTORY_STREAMLINE_DIR=<那个 bin\x64 文件夹>`；默认是 `C:\dev\sdk\streamline-sdk-v2.14.16\bin\x64`。
+3. 不启动游戏先验机（几秒）：
+   - `victory upscaler-check`：Streamline 能否加载，以及这张卡支持什么。
+   - `victory upscaler-check --device`：创建宿主设备并交给 Streamline，列出 DLSS 针对该输出各模式的渲染尺寸，并用替身贴图跑三次 DLSS。
+   - `victory upscaler-check --present`：在 `--device` 基础上，在我们自己的窗口里跑三秒 present，帧生成用替身的深度、运动矢量，以及不带界面的替身颜色；它会报告帧生成显示了少帧、有多少 present 带着那个颜色标记。有设备时，检查最后会关掉帧生成、释放交换链并调用 `slShutdown`（`VICTORY_CHECK_TEARDOWN=0` 则不这样做；那样进程在退出时会快速失败，代码 0xC0000409，有些 shell 显示为 9）。
+   - `VICTORY_STREAMLINE_PRESENT=1` 配 `--present`：只跑 DLSS，120 次超分，每次之后经 Streamline 对我们交换链的代理做一次 present（之后不应出现 "presentCommon() was not observed"）。
 
-Windows 10 2004 or later, a GeForce RTX GPU (frame generation: RTX 40 or
-later), hardware-accelerated GPU scheduling on (frame generation needs it).
+需要 Windows 10 2004 或更新、GeForce RTX 显卡（帧生成要 RTX 40 及以后）、硬件加速 GPU 计划已开启（帧生成必需）。
 
-## Black screen after shader precompilation
+## 着色器预编译后黑屏
 
-The first launch after precompilation or an update can take a few minutes.
-If the screen stays black after three minutes, try these checks one at a time.
+预编译之后或更新之后的第一次启动可能要几分钟。如果画面黑了三分钟以上，逐条试下面这些检查。
 
-1. In the NVIDIA App, open **Graphics → Program Settings**, then select or
-   add `victory.exe`. Set its **DLSS Override** options to **Off** or
-   **Use the 3D application setting**, then launch again.
-2. If the screen is still black, open PowerShell in the folder containing
-   `victory.exe`. Launch once with DLSS off to see whether the picture returns.
+1. 在 NVIDIA App 里打开 **图形 → 程序设置**，选中或添加 `victory.exe`，把它的 **DLSS 覆盖** 选项设为 **关** 或 **使用 3D 应用程序设置**，然后重新启动。
+2. 如果仍然黑屏，在 `victory.exe` 所在文件夹打开 PowerShell，用关掉 DLSS 的方式跑一次，看画面是否回来。
 
    ```powershell
    .\victory.exe play --dlss off
    ```
 
-If the problem persists, include the play log from a run of at least three
-minutes when reporting it. See the [README](../README.md) for where to find
-the logs and what to include.
+如果问题还在，报告时请附上至少运行了三分钟的运行日志。日志位置和要附什么见 [README](../README.md)。
 
-## Switches
+## 开关
 
-| Variable | Values | Default | What |
+| 变量 | 取值 | 默认 | 说明 |
 |---|---|---|---|
-| `VICTORY_DLSS` | `1` | off | DLSS in place of the title's FidelityFX upscaling |
-| `VICTORY_FRAMEGEN` | `1` | off | DLSS Frame Generation on our present; needs `VICTORY_THIN=1` or `VICTORY_ASYNC_SUBMIT=1` (the line of submissions) |
-| `VICTORY_DLSS_MODE` | `dlaa`, `quality`, `balanced`, `performance`, `ultraperformance` | `quality` (`dlaa` with frame generation alone) | the scene's size: 1, 2/3, 0.58, 1/2, 1/3 of the output; the DLSS mode follows the sizes the title then passes |
-| `VICTORY_DLSS_PRESET` | `default`, `auto`, `j`, `k`, `l`, `m` (`e`, `f` deprecated) | `default` | the DLSS model: one letter for every mode, or `auto` for what NVIDIA's own override recommends per mode (`m` at performance, `l` at ultra performance, `k` elsewhere). `m`/`l` cost extra tensor work without native FP8 (RTX 20 and 30), so `default` stays the shipped default |
-| `VICTORY_STREAMLINE_DIR` | a folder | see above | where `sl.interposer.dll` and the rest are |
-| `VICTORY_STREAMLINE_LOG` | a folder | none | Streamline's own log files there, verbose |
-| `VICTORY_DLSS_JITTER` | `x,y` | `1,1` | multipliers for the jitter DLSS is given (`-1,1` flips x) |
-| `VICTORY_DLSS_MV` | `x,y` | `1,1` | multipliers for the motion-vector scale |
-| `VICTORY_DLSS_REACTIVE` | `0` | on | `0`: the title's reactive mask is not given to DLSS |
-| `VICTORY_FSR_PATH` | `1` | off | the title's FidelityFX path at `VICTORY_DLSS_MODE`'s scale with its own FidelityFX (no Streamline): the comparison for DLSS; Series S only, at `quality` or `dlaa` (see Frame generation alone) |
-| `VICTORY_FRAMEGEN_HUDLESS` | `0` | on (with `VICTORY_FRAMEGEN=1`) | `0`: no colour without the interface is copied or tagged on Series X (generated frames then warp the interface) |
-| `VICTORY_STREAMLINE_PRESENT` | `1` | off | DLSS without frame generation: our swap chain is Streamline's proxy of it, so Streamline sees the presents (no "presentCommon() was not observed") |
+| `VICTORY_DLSS` | `1` | 关 | 用 DLSS 替代游戏的 FidelityFX 超分 |
+| `VICTORY_FRAMEGEN` | `1` | 关 | 在我们的 present 上做 DLSS 帧生成；需要 `VICTORY_THIN=1` 或 `VICTORY_ASYNC_SUBMIT=1`（提交线） |
+| `VICTORY_DLSS_MODE` | `dlaa`、`quality`、`balanced`、`performance`、`ultraperformance` | `quality`（单独开帧生成时为 `dlaa`） | 场景尺寸：输出的 1、2/3、0.58、1/2、1/3；DLSS 模式跟随游戏随后传入的尺寸 |
+| `VICTORY_DLSS_PRESET` | `default`、`auto`、`j`、`k`、`l`、`m`（`e`、`f` 已弃用） | `default` | DLSS 模型：每种模式一个字母，或用 `auto` 让 NVIDIA 自己的覆盖建议按模式选择（performance 用 `m`，ultra performance 用 `l`，其他用 `k`）。没有原生 FP8 的卡（RTX 20、30）上 `m`/`l` 会额外消耗张量算力，所以 `default` 仍是出厂默认 |
+| `VICTORY_STREAMLINE_DIR` | 文件夹 | 见上 | `sl.interposer.dll` 等所在目录 |
+| `VICTORY_STREAMLINE_LOG` | 文件夹 | 无 | Streamline 自己的详细日志写到这里 |
+| `VICTORY_DLSS_JITTER` | `x,y` | `1,1` | 给 DLSS 的抖动乘数（`-1,1` 翻转 x） |
+| `VICTORY_DLSS_MV` | `x,y` | `1,1` | 运动矢量比例的乘数 |
+| `VICTORY_DLSS_REACTIVE` | `0` | 开 | `0`：不把游戏的 reactive mask 交给 DLSS |
+| `VICTORY_FSR_PATH` | `1` | 关 | 走游戏自己的 FidelityFX 路径，按 `VICTORY_DLSS_MODE` 的比例并使用其自带 FidelityFX（不经 Streamline）：用作 DLSS 的对照；仅 Series S，且只在 `quality` 或 `dlaa` 下（见「单独帧生成」） |
+| `VICTORY_FRAMEGEN_HUDLESS` | `0` | 开（当 `VICTORY_FRAMEGEN=1`） | `0`：Series X 上不复制、不标记不带界面的颜色（这样生成的帧会把界面也扭掉） |
+| `VICTORY_STREAMLINE_PRESENT` | `1` | 关 | 不带帧生成的 DLSS：我们的交换链是 Streamline 对它的代理，于是 Streamline 能看到 present（不会出现 "presentCommon() was not observed"） |
 
-## How it works
+## 工作原理
 
-**Where the title upscales.** The title imports `ffxCreateContext`,
-`ffxDestroyContext`, `ffxQuery` and `ffxDispatch` from
-`amd_fidelityfx_loader_xbox.dll`, which loads `amd_fidelityfx_upscaler_xbox.dll`
-itself. With a switch on, the executable's imports of the loader are bound to
-ours (`victory_hle::modules::fidelityfx::Interpose`), which call the title's own
-DLL for everything; only an upscale `ffxDispatch` (type `0x10001`) is taken. The
-title's upscaler context stays the title's own, so its upscaling runs again on
-any frame DLSS does not take.
+**游戏在哪里超分。** 游戏从 `amd_fidelityfx_loader_xbox.dll` 导入 `ffxCreateContext`、`ffxDestroyContext`、`ffxQuery` 和 `ffxDispatch`，那个 DLL 自己再加载 `amd_fidelityfx_upscaler_xbox.dll`。打开开关后，可执行文件对 loader 的导入被绑到我们的实现（`victory_hle::modules::fidelityfx::Interpose`），其余一切照旧调用游戏自己的 DLL；只截下超分类型（`0x10001`）的 `ffxDispatch`。游戏的超分上下文仍是它自己的，所以 DLSS 不接手的帧，游戏自己的超分照样运行。
 
-**Series X does not use FidelityFX by itself.** Run logs: the upscaler DLL is
-loaded on every Series S run and on no Series X run (stock or 1440p). The
-renderer selection at title+0x7e9421 picks renderer 7 (the FidelityFX path)
-only when the console is a Series S (title+0x75140 tests the device type for
-6, Lockhart) and a capability bit is set; Series X takes renderer 6, the
-title's own temporal pass. So with DLSS or frame generation available, the app
-patches the image (`native_1440p::prepare_upscaler`, from DexNom's
-`prepare_fsr_4k`): renderer 7 always, and the FidelityFX path's render size
-code at title+0x28ef69a notes the FidelityFX quality mode of `VICTORY_DLSS_MODE`
-and takes its scaled branch, whose scale is the mode's. The title computes the
-render size itself there (scale times the output size, truncated); it does not
-ask `ffxQuery` for it, so a query answer cannot change it. The temporal scene
-scale (title+0x28f1e7e) is set to the same scale, as the stock Series X image
-pairs them (2/3 each). Every patched instruction is checked against the stock
-bytes first (the test `patches_the_upscaler_path` does so with the retail
-executable). Image caches: `images\native-1440p-upscaler-<mode>-sdr` (with
-`VICTORY_NATIVE_1440P=1`), `images\upscaler-<mode>` (otherwise).
+**Series X 本身不走 FidelityFX。** 运行日志显示：超分 DLL 在每次 Series S 运行中都被加载，而在 Series X（原生或 1440p）运行中从不加载。`title+0x7e9421` 处的渲染器选择只在主机是 Series S（`title+0x75140` 检测设备类型是否为 6，即 Lockhart）且某个能力位被置上时才选渲染器 7（FidelityFX 路径）；Series X 走渲染器 6，即游戏自己的时域 pass。所以在 DLSS 或帧生成可用时，程序会给映像打补丁（`native_1440p::prepare_upscaler`，源自 DexNom 的 `prepare_fsr_4k`）：一律用渲染器 7，并把 `title+0x28ef69a` 处 FidelityFX 路径的渲染尺寸代码改成记下 `VICTORY_DLSS_MODE` 对应的 FidelityFX 质量模式，走它的缩放分支，比例就是该模式的比例。游戏在那里自己算渲染尺寸（比例乘输出尺寸，截断），不会去问 `ffxQuery`，所以查询答案改不了它。时域场景比例（`title+0x28f1e7e`）被设成同一比例，与原生 Series X 映像的配对方式一致（各 2/3）。每条被打补丁的指令都先与原始字节比对（测试 `patches_the_upscaler_path` 用零售 exe 做这件事）。映像缓存：`images\native-1440p-upscaler-<模式>-sdr`（当 `VICTORY_NATIVE_1440P=1`），否则 `images\upscaler-<模式>`。
 
-**At the dispatch.** On the title's thread the dispatch's textures are checked
-(host copies, states a shader can read or write); then a step is put into the
-title's list (`crate::list::external`): run at once, or with `VICTORY_THIN=1`
-written into the list's stream and run where it is translated, in order. The
-step prepares the inputs as a compute shader's would be prepared (aliased
-views, uploads of title-written textures, depth twins), moves each into the
-state the title gave FidelityFX, records `slEvaluateFeature` into the host list
-with the textures as local tags in those states (Streamline moves them to what
-it needs and back), marks the output as written on the host, and has the
-title's draw state set again before its next draw. Viewport 1, frame index =
-the upscaling's number.
+**在 dispatch 处。** 在游戏的线程上先检查该 dispatch 的贴图（宿主副本、着色器可读或可写的状态）；然后把一个步骤放进游戏的列表（`crate::list::external`）：立即执行，或在 `VICTORY_THIN=1` 时写进列表的流，在翻译它的地方按顺序执行。该步骤按计算着色器的方式准备输入（别名视图、游戏写入贴图的上传、深度孪生），把每个都移到游戏交给 FidelityFX 时的状态，用这些贴图作为该状态下的局部 tag 把 `slEvaluateFeature` 记入宿主列表（Streamline 自己会移到它需要的状态再移回来），在宿主侧把输出标记为已写，并在游戏下一次绘制前重新设好它的绘制状态。视口 1，帧序号用超分的编号。
 
-Constants from the dispatch: jitter, motion-vector scale (FidelityFX's scale
-over the render size), near, far, vertical field of view, reset; from the
-context's flags: HDR, inverted depth, auto exposure (no exposure texture),
-display-resolution motion vectors, jittered motion vectors. The title passes
-no camera matrices: the projection is made of the field of view, the render
-aspect and the depth range; camera motion is in the motion vectors, so the
-clip-to-previous-clip matrices are the identity and the camera stands at the
-origin. DLSS Super Resolution reads none of the matrices; frame generation may.
+从 dispatch 取到的常量：抖动、运动矢量比例（FidelityFX 相对渲染尺寸的比例）、近、远、垂直视野、reset；从上下文标志取到：HDR、反向深度、自动曝光（无曝光贴图）、显示分辨率运动矢量、抖动过的运动矢量。游戏不传相机矩阵：投影由视野、渲染宽高比和深度范围构成；相机运动体现在运动矢量里，所以 clip-to-previous-clip 矩阵是单位阵，相机位于原点。DLSS 超分不读这些矩阵；帧生成可能会。
 
-**Frame generation.** Streamline is used with manual hooking: nothing of D3D12
-or DXGI is hooked globally. The host device is handed over (`slSetD3DDevice`);
-the direct queue is made through Streamline's device proxy (the native queue
-behind it runs everything); our swap chain is made through its factory proxy
-on the queue proxy. A list that recorded an upscaling is noted; when it is
-submitted, its depth and motion vectors become the latest. Each present (on
-the line's thread, `VICTORY_THIN=1`) then gets a frame token of the title's
-frame number, the latency markers (simulation, render submit, present), the
-constants and the depth and motion-vector tags in the states the submissions
-left them in (viewport 0), and frame generation is switched on; a present
-without a new upscaling (menus, loads) switches it off and clears the tags.
-Reflex low latency is on while frame generation is asked for (it needs it),
-and off while it is ready but off: its pacing put the submitting thread to
-sleep in the present, with the card idle behind it (first boat mission, RTX
-4080, 4K with DLSS Performance, frame generation ready but off: 25.0 frames a
-second with Reflex on, 26.8 with it off, three runs each); `slReflexSleep` is
-not called. On Series S, whose interface is a second plane, the scene plane is
-the colour without the interface and the interface plane its colour and alpha
-(premultiplied, as our composer blends them).
+**帧生成。** 使用 Streamline 的手动挂钩模式：全局不钩任何 D3D12 或 DXGI。宿主设备被交出（`slSetD3DDevice`）；直接队列经 Streamline 的设备代理创建（它背后的原生队列执行一切）；我们的交换链经其工厂代理创建于队列代理之上。记录了超分的列表会被记住；它被提交时，其深度和运动矢量成为最新的。之后每次 present（在提交线的线程上，`VICTORY_THIN=1`）都会拿到一个帧令牌（用游戏的帧号）、延迟标记（模拟、渲染提交、present）、常量，以及按提交留下的状态给出的深度与运动矢量 tag（视口 0），并打开帧生成；没有新超分的 present（菜单、加载）会关掉它并清除 tag。请求帧生成期间 Reflex 低延迟是开的（它需要），而在帧生成「就绪但关闭」时是关的：它的节奏控制会把提交线程在 present 里送进睡眠，显卡在后面闲着（首个开船任务，RTX 4080，4K + DLSS Performance，帧生成就绪但关闭：Reflex 开 25.0 帧，关 26.8 帧，各三次）；不调用 `slReflexSleep`。Series S 上界面是第二个平面，场景平面就是不带界面的颜色，界面平面则是它的颜色和 alpha（预乘，与我们合成器的混合方式一致）。
 
-**The colour without the interface on Series X.** There the title keeps the
-interface in a target of its own (3840x2160, RGBA8, with its own depth) and
-blends it over the frame itself: one triangle with the shaders vertex
-`0602c2384acbb3b2`, pixel `a78d088fa55aa495` (blend one, 1 - source alpha: the
-interface target is premultiplied), the last draw into the texture it presents,
-after the scene's composite into that texture. Every frame listing of
-2026-11-26 has it once a frame (stock 3840x2160 output), and the 1440p runs
-with DLSS bind the same pipeline from frame 3 on. With frame generation
-(`crate::streamline::before_target_draw`, called by `draw::State::draw`): in
-front of that draw, when its one target is a texture the title presented
-before, the target is copied into a texture of ours (two, in turn; the back
-buffer's size and format, always a copy's destination), recorded into the
-title's list at that place. A list makes one copy. When the list is submitted
-the copy is noted, and the present of that texture tags the first copy
-submitted since its last present as `kBufferTypeHUDLessColor`. Other pipelines
-that draw into a presented texture are named in the log once each: an interface
-element drawn there before the composite would be in the copy, one drawn after
-it is warped as before. The interface target is not tagged as the interface's
-colour and alpha: its size is not the back buffer's at a 1440p output.
+**Series X 上不带界面的颜色。** 那里游戏把界面放在自己的目标里（3840x2160、RGBA8、自带深度），自己叠加到画面上：一个三角形，顶点着色器 `0602c2384acbb3b2`、像素着色器 `a78d088fa55aa495`（混合 one、1 - 源 alpha：界面目标是预乘的），是画进它要 present 的那张贴图的最后一个绘制，位置在场景合成进该贴图之后。2026-11-26 的每份帧清单里，它都每帧出现一次（原生 3840x2160 输出），而 1440p + DLSS 的运行从第 3 帧起就绑定同一条管线。开帧生成时（`crate::streamline::before_target_draw`，由 `draw::State::draw` 调用）：在这个绘制之前，如果它唯一的渲染目标是游戏此前 present 过的贴图，就把该目标复制进我们的一张贴图（两张轮流用；尺寸和格式同后台缓冲，永远是复制目标），并在那个位置记录进游戏的列表。一个列表只做一次复制。列表提交时这次复制被记下，而该贴图的 present 会把自上次 present 以来提交的第一份复制标记为 `kBufferTypeHUDLessColor`。其他画进「将被 present 的贴图」的管线，日志里会各记一次：在合成之前画进去的界面元素会出现在复制里，合成之后的则像以前一样被扭。界面目标不会被标记为界面的颜色和 alpha：在 1440p 输出下它的尺寸不是后台缓冲的尺寸。
 
-**The camera's planes.** The title names the far plane first (near 10000, far
-0.15, inverted depth), which FidelityFX takes in either order. Frame
-generation's constants get them in order (near 0.15, far 10000), and the
-projection made of them; DLSS Super Resolution's are as before.
+**相机的平面。** 游戏先给远平面（近 10000、远 0.15、反向深度），FidelityFX 两种顺序都接受。帧生成的常量按顺序拿到它们（近 0.15、远 10000），并据此构造投影；DLSS 超分的与以前一样。
 
-**Windowed and full screen.** The system's Alt+Enter is not taken for the
-window on any swap chain the host makes (`DXGI_MWA_NO_ALT_ENTER`): Streamline
-wants frame generation off across such a change, and FidelityFX's frame
-interpolation swap chain hangs in exclusive full screen. Alt+Enter toggles
-borderless full screen; exclusive full screen isn't used. The swap chain
-keeps its size and the system scales it to the window. When the presented size or format
-changes, frame generation is switched off before the swap chain's buffers are
-made again, and on again at the next present with an upscaling.
+**窗口与全屏。** 宿主创建的任何交换链都不接系统的 Alt+Enter（`DXGI_MWA_NO_ALT_ENTER`）：Streamline 要求在这种切换期间关掉帧生成，而 FidelityFX 的帧插值交换链在独占全屏下会挂住。Alt+Enter 切换无边框全屏；不使用独占全屏。交换链保持自己的尺寸，由系统缩放到窗口。当 present 的尺寸或格式变化时，先关掉帧生成再重建交换链缓冲，然后在带超分的下一次 present 时重新打开。
 
-**Frame generation alone** (`VICTORY_FRAMEGEN=1` without `VICTORY_DLSS=1`)
-leaves the upscaling to the title's own FidelityFX, which is made for the
-Series S sizes only (1280x720 or 1920x1080 in, 1920x1080 out); at other sizes
-its upscaler is not made and the title divides by zero at its first upscaling.
-So without DLSS (asked, or available on this card) the app leaves the
-FidelityFX path out on Series X, where frame generation then gets no
-upscalings and stays off, and on Series S keeps the scene at 1280x720 unless
-the mode is `dlaa` (an `upscaling` line at the start says which). The same
-holds for `VICTORY_FSR_PATH=1`. Use both switches on Series X.
+**单独帧生成**（只开 `VICTORY_FRAMEGEN=1`、不开 `VICTORY_DLSS=1`）把超分留给游戏自己的 FidelityFX，而它只为 Series S 的尺寸做的（输入 1280x720 或 1920x1080，输出 1920x1080）；其他尺寸下它的超分不会被创建，游戏在第一次超分时除以零。所以在没有 DLSS 的情况下（无论是主动要求还是这张卡不支持），程序在 Series X 上省掉 FidelityFX 路径——那里帧生成拿不到超分，就一直是关的；在 Series S 上则把场景保持在 1280x720，除非模式是 `dlaa`（启动时有一行 `upscaling` 会说明是哪种）。`VICTORY_FSR_PATH=1` 同理。Series X 上请两个开关一起用。
 
-## Log lines
+## 日志行
 
-At start: `Streamline: DLSS Super Resolution is supported on this GPU`
-(requirements), `Streamline loaded (manual hooking, no downloads)`, the `display`
-line with `through the title's FidelityFX path`. At the device: `Streamline: DLSS
-Super Resolution loaded streamline=… ngx=…` (and frame generation, Reflex),
-`the direct queue was made through the device proxy`, `our swap chain is
-Streamline's proxy`. At the title: `FidelityFX: the title's import goes through
-ours`, `FidelityFX: the title made its upscaler` (flags, sizes), `FidelityFX:
-the title's first upscale dispatch` (every field), `DLSS: upscaling recorded in
-place of the title's FidelityFX` (render and output sizes, DLSS mode, optimal
-size, formats; again when they change). Every second: `DLSS per frame: …
-upscalings by DLSS, … failed, … left to the title's FidelityFX` and `DLSS Frame
-Generation: … presents with it on, … off, … frames shown by it (status …)`.
-While Streamline warns that the card's memory is past its budget (`warning:
-out of VRAM`, 39), the first line ends with `… of them with the card's memory
-past its budget`: those upscalings are recorded all the same.
-`FidelityFX: the title's own upscaling runs: <why>` names each reason once.
+启动时：`Streamline: DLSS Super Resolution is supported on this GPU`（表示满足要求）、`Streamline loaded (manual hooking, no downloads)`、带 `through the title's FidelityFX path` 的 `display` 行。设备阶段：`Streamline: DLSS Super Resolution loaded streamline=… ngx=…`（以及帧生成、Reflex）、`the direct queue was made through the device proxy`、`our swap chain is Streamline's proxy`。游戏阶段：`FidelityFX: the title's import goes through ours`、`FidelityFX: the title made its upscaler`（标志、尺寸）、`FidelityFX: the title's first upscale dispatch`（每个字段）、`DLSS: upscaling recorded in place of the title's FidelityFX`（渲染尺寸与输出尺寸、DLSS 模式、最优尺寸、格式；变化时会再记一次）。每秒一行：`DLSS per frame: … upscalings by DLSS, … failed, … left to the title's FidelityFX` 和 `DLSS Frame Generation: … presents with it on, … off, … frames shown by it (status …)`。Streamline 警告显存超出预算（`warning: out of VRAM`，39）期间，前一行末尾会加 `… of them with the card's memory past its budget`：这些超分照样被记录。`FidelityFX: the title's own upscaling runs: <原因>` 会为每个原因各记一次。
 
-Frame generation: `DLSS Frame Generation switched frame=… on=… code=…` at each
-change; `DLSS Frame Generation: first frame with depth and motion vectors
-tagged` (sizes, the states of the two textures, near, far, jitter,
-motion-vector scale, `interface_plane`, `interface_free_copy`); `video memory
-as the system counts it, right before the first present with frame generation
-on` and `… 240 presents with frame generation on later`; `DLSS Frame
-Generation status changed` (anything but 0 is a fault); `DLSS Frame Generation:
-a present failed hresult=…`. Series X: `DLSS Frame Generation: the colour
-without the interface is copied in front of the title's interface composite
-(first time)` (size, format, pipeline), `DLSS Frame Generation: this pipeline
-draws into the texture the title presents` (once per pipeline), and every ten
-frame-rate lines `DLSS Frame Generation, colour without the interface, last ten
-lines: … copies in front of the title's interface composite, … presents tagged
-with one, … presents with frame generation on had none; … interface composite
-draws into a presented texture (… after a copy in their list), … draws of other
-pipelines into one`.
+帧生成：每次切换记 `DLSS Frame Generation switched frame=… on=… code=…`；`DLSS Frame Generation: first frame with depth and motion vectors tagged`（尺寸、两张贴图的状态、近、远、抖动、运动矢量比例、`interface_plane`、`interface_free_copy`）；`video memory as the system counts it, right before the first present with frame generation on` 以及 `… 240 presents with frame generation on later`；`DLSS Frame Generation status changed`（非 0 即故障）；`DLSS Frame Generation: a present failed hresult=…`。Series X：`DLSS Frame Generation: the colour without the interface is copied in front of the title's interface composite (first time)`（尺寸、格式、管线）、`DLSS Frame Generation: this pipeline draws into the texture the title presents`（每条管线一次），以及每十行帧率输出 `DLSS Frame Generation, colour without the interface, last ten lines: … copies in front of the title's interface composite, … presents tagged with one, … presents with frame generation on had none; … interface composite draws into a presented texture (… after a copy in their list), … draws of other pipelines into one`。
 
-## The first run with frame generation in the title
+## 游戏里第一次带帧生成的运行
 
-Switches: `VICTORY_DLSS=1 VICTORY_DLSS_MODE=quality VICTORY_FRAMEGEN=1
-VICTORY_THIN=1 VICTORY_NATIVE_1440P=1`, Series X (the launcher: `-FrameGen`).
-Before it, once: `victory upscaler-check --present` (below, line 1).
+开关：`VICTORY_DLSS=1 VICTORY_DLSS_MODE=quality VICTORY_FRAMEGEN=1 VICTORY_THIN=1 VICTORY_NATIVE_1440P=1`，Series X（启动器里是 `-FrameGen`）。之前先跑一次：`victory upscaler-check --present`（下条第 1 项）。
 
-1. Without the title: `frame generation: 180 presents, 180 with it on, 360
-   frames shown by it, 180 presents tagged with a colour without the
-   interface, status 0x0`, then `Streamline shut down: ok (0)`, exit code 0.
-   (Fewer than 360 shown, 291 in one run of 2026-11-27, when the PC is busy:
-   frame generation drops a generated frame that comes too late.)
-2. It started: `Streamline loaded … dlss=true framegen=true`, `Streamline: DLSS
-   Frame Generation loaded`, `Streamline: Reflex low latency … on=true code=0`,
-   `the direct queue was made through the device proxy`, `our swap chain is
-   Streamline's proxy`. `frame generation stays off` or `not running (see
-   above)` anywhere: it does not run; the line before says why.
-3. It switched on in the world: `DLSS Frame Generation switched … on=true
-   code=0` at the first frame with an upscaling, then `first frame with depth
-   and motion vectors tagged` with `near=0.15 far=10000`, `depth_inverted=true`,
-   `interface_free_copy=true`.
-4. Generated frames are shown: each second `DLSS Frame Generation: N presents
-   with it on, 0 off, 2N frames shown by it (status 0x0)`. `frames shown`
-   equal to `presents`: none was generated. Our caption and frame-rate line
-   count the title's frames only; NVIDIA's overlay or PresentMon shows twice
-   that. (`DLSSG_IndicatorText`, a DWORD of 2 under
-   `HKLM\SOFTWARE\NVIDIA Corporation\Global\NGXCore`, makes frame generation
-   write its state on the picture.)
-5. No fault: no `DLSS Frame Generation status changed`, no `a present failed`,
-   no line of target `streamline` at ERROR, no `presentCommon() was not
-   observed`. A pink tint over the picture is frame generation's own sign of
-   an invalid state.
-6. Off and on: at the pause menu, a load or a video, `DLSS Frame Generation
-   switched … on=false` when the title stops upscaling and `on=true` when it
-   upscales again; the per-second line then counts presents `off`. If the
-   pause menu keeps upscaling, frame generation stays on behind it.
-7. The interface: the ten-second line has as many `copies` as `presents tagged
-   with one`, about one per present with frame generation on, and `had none`
-   near 0 in gameplay; the map, the subtitles and the prompts stand still and
-   sharp while the camera turns. `this pipeline draws into the texture the
-   title presents` should name one pipeline, the scene's composite (blend
-   false); any other with `blend true` is an interface element drawn outside
-   the interface target. Compare with `VICTORY_FRAMEGEN_HUDLESS=0`: the
-   interface wobbles at the edges of moving things behind it.
-8. Motion vectors (`VICTORY_DLSS_MV`, default `1,1`): turn the camera slowly
-   and evenly past upright edges (poles, door frames) and look at a still
-   interface element's neighbourhood and at the edges. Right: edges stay
-   single in every frame. Wrong sign or scale: every other frame shows the
-   edge doubled or pulled the wrong way (a judder at half the shown rate), and
-   DLSS itself smears a trail behind moving edges. Try `-1,1` (x flipped; turn
-   left and right), `1,-1` (y flipped; look up and down), then `2,2` and
-   `0.5,0.5` (scale): if `1,1` is right, each of them is visibly worse. The
-   `DLSS: upscaling recorded` line has `mvec_scale` (1/1706, 1/960 at Quality:
-   the title's vectors are in render pixels).
-9. Jitter (`VICTORY_DLSS_JITTER`, default `1,1`): stand still and look at fine
-   detail (wire, lettering on signs, distant railings). Right: it settles
-   within a second to a sharp, steady picture. Wrong sign: it stays soft and
-   crawls. Try `-1,1`, `1,-1`, `-1,-1`; take the sharpest steady one. The
-   jitter changes nothing for frame generation itself.
-10. Video memory: the two `video memory … frame generation on` lines; the
-   difference of `in use` is what frame generation took (NVIDIA: about 489 MB
-   at 1440p). `in use` over the budget of the card's own memory, or the PC's
-   shared memory growing by hundreds of MB in the memory line, means it does
-   not fit: use a smaller DLSS mode. So does `DLSS: Streamline recorded an
-   upscaling with the card's memory past its budget`.
-11. A removed device: `host GPU device removed after …`, `; device removed:
-   …`, `DLSS Frame Generation: a present failed hresult=0x887a0005` (removed),
-   `0x887a0006` (hung) or `0x887a0007` (reset), the window gone with exit code
-   0x887a0005. With `VICTORY_STREAMLINE_LOG=<folder>` Streamline's own log has
-   the plugin's last words.
+1. 不启动游戏：`frame generation: 180 presents, 180 with it on, 360 frames shown by it, 180 presents tagged with a colour without the interface, status 0x0`，随后 `Streamline shut down: ok (0)`，退出码 0。（显示的帧数可能少于 360，2026-11-27 有一次在电脑忙时是 291：帧生成会丢掉来得太晚的生成帧。）
+2. 启动后：`Streamline loaded … dlss=true framegen=true`、`Streamline: DLSS Frame Generation loaded`、`Streamline: Reflex low latency … on=true code=0`、`the direct queue was made through the device proxy`、`our swap chain is Streamline's proxy`。若哪里出现 `frame generation stays off` 或 `not running (see above)`，说明它没跑；前一行会说明原因。
+3. 在场景里打开：第一次带超分的帧记 `DLSS Frame Generation switched … on=true code=0`，随后 `first frame with depth and motion vectors tagged`，其中 `near=0.15 far=10000`、`depth_inverted=true`、`interface_free_copy=true`。
+4. 生成的帧被显示：每秒 `DLSS Frame Generation: N presents with it on, 0 off, 2N frames shown by it (status 0x0)`。`frames shown` 等于 `presents` 说明一帧都没生成。我们自己的角标和帧率行只统计游戏帧；NVIDIA 的覆盖层或 PresentMon 会显示两倍。（在 `HKLM\SOFTWARE\NVIDIA Corporation\Global\NGXCore` 下建一个值为 2 的 DWORD `DLSSG_IndicatorText`，帧生成就会把状态写在画面上。）
+5. 没有故障：没有 `DLSS Frame Generation status changed`、没有 `a present failed`、没有 ERROR 级别的 `streamline` 目标行、没有 `presentCommon() was not observed`。画面上泛粉是帧生成自己给出的无效状态信号。
+6. 关与开：在暂停菜单、加载或视频时，游戏停止超分会记 `DLSS Frame Generation switched … on=false`，重新超分时记 `on=true`；其间每秒那行统计的是 `off` 的 present。如果暂停菜单仍在超分，帧生成会在它后面保持开启。
+7. 界面：十秒那行里 `copies` 与 `presents tagged with one` 数量相当，约每次带帧生成的 present 一次，而 `had none` 在游玩中接近 0；相机转动时地图、字幕和提示保持静止且清晰。`this pipeline draws into the texture the title presents` 应只涉及一条管线，即场景合成（blend false）；其他带 `blend true` 的就是画在界面目标之外的界面元素。可以对比 `VICTORY_FRAMEGEN_HUDLESS=0`：界面在其后方移动物体的边缘处会抖。
+8. 运动矢量（`VICTORY_DLSS_MV`，默认 `1,1`）：让相机缓慢匀速扫过竖直边缘（杆子、门框），看静止界面元素附近和边缘处。正确时：每一帧里边缘都保持单线。符号或比例错了：每隔一帧边缘会重影或被拉向错误方向（半速抖动），DLSS 自己也会在移动边缘后拖尾。依次试 `-1,1`（翻 x，左右转）、`1,-1`（翻 y，上下看）、再试 `2,2` 和 `0.5,0.5`（比例）：如果 `1,1` 是对的，其他每一个都会明显更差。`DLSS: upscaling recorded` 行里有 `mvec_scale`（Quality 下是 1/1706、1/960：游戏的矢量以渲染像素为单位）。
+9. 抖动（`VICTORY_DLSS_JITTER`，默认 `1,1`）：站住不动，看细节（线缆、招牌上的字、远处的栏杆）。正确时：一秒内稳定成清晰平稳的画面。符号错了：一直发软、蠕动。试 `-1,1`、`1,-1`、`-1,-1`，取最清晰最稳的那个。抖动对帧生成本身没有影响。
+10. 显存：看两行 `video memory … frame generation on`；`in use` 的差值就是帧生成占用的（NVIDIA 卡上 1440p 约 489 MB）。`in use` 超过显卡自身显存的预算，或内存行里共享内存涨了几百 MB，说明放不下：用更小的 DLSS 模式。出现 `DLSS: Streamline recorded an upscaling with the card's memory past its budget` 同理。
+11. 设备丢失：`host GPU device removed after …`、`; device removed: …`、`DLSS Frame Generation: a present failed hresult=0x887a0005`（被移除）、`0x887a0006`（挂起）或 `0x887a0007`（复位），窗口消失、退出码 0x887a0005。设 `VICTORY_STREAMLINE_LOG=<文件夹>` 后，Streamline 自己的日志里有插件的最后遗言。
 
-For initialized synthetic inputs, output readback, nonzero failure exits and
-bounded warm-up/timing measurements, see [the deterministic SR check](upscaler-validation.md)
-(`victory upscaler-check --validate`). The existing `--device` check remains a smoke test.
+关于初始化后的合成输入、输出回读、非零失败退出码以及有界的预热/计时测量，见[确定性 SR 校验](upscaler-validation.md)（`victory upscaler-check --validate`）。现有的 `--device` 检查仍是冒烟测试。
 
-## RTX 20 and 30 cards: DLSS Enabler (a mod, not ours)
+## RTX 20 / 30 显卡：DLSS Enabler（第三方模组，不是我们的）
 
-[DLSS Enabler](https://www.nexusmods.com/site/mods/757) answers for the card in
-NVIDIA's place: Streamline then reports DLSS Frame Generation as supported, and
-the mod makes the frames itself (FSR 3.1 based), so the F1 menu's 2X to 6X run
-on an RTX 20 or 30. NVIDIA does not support this. Tried: DLSS Enabler 4.9.0 on
-an RTX 2080 8 GB, driver 621.40, Windows 11, with the script launcher
-(`PLAY_FRAMEGEN.cmd`, `scripts\play-nvidia.ps1`).
+[DLSS Enabler](https://www.nexusmods.com/site/mods/757) 替显卡回答 NVIDIA 的问题：于是 Streamline 报告支持 DLSS 帧生成，帧由模组自己生成（基于 FSR 3.1），因此在 RTX 20 或 30 上，F1 菜单的 2 到 6 倍也能跑。NVIDIA 不支持这种用法。实测过：DLSS Enabler 4.9.0，RTX 2080 8 GB，驱动 621.40，Windows 11，配脚本启动器（`PLAY_FRAMEGEN.cmd`、`scripts\play-nvidia.ps1`）。
 
-1. Its `version.dll` goes beside `target\release\victory.exe` as `winmm.dll`:
-   victory.exe imports `winmm.dll`, not `version.dll`, so a `version.dll` there
-   is never loaded. The mod writes its settings and logs beside it.
-2. F1, FRAME GEN TYPE, DLSS (AUTO loads AMD's FSR 3 files into the process as
-   well).
-3. In `OptiScaler.ini`, written beside victory.exe at the first start:
-   - `Dx12Upscaler=dlss` and
-     `NvngxDlssPath=<repository>\nvidia-sdk\Streamline\bin\x64\nvngx_dlss.dll`.
-     Without them it does not find NVIDIA's DLSS and puts another upscaler in
-     its place (XeSS, else its own FSR).
-   - `DisableFlipMetering=true`. With NVIDIA's flip metering on, the PC froze
-     twice within three minutes of frame generation (6x, then 3x); the driver
-     did not recover and the PC had to be restarted. Off: 7.5 minutes over two
-     runs at 2x to 6x without a freeze.
-4. `nvidia-sdk\Streamline\bin\x64\nvngx_dlssg.dll` renamed out of the way. With
-   it there and NVIDIA's DLSS upscaling on, the mod stopped every start during
-   the device hand-over (0xC0000409, 0xC0000374). These cards do not run that
-   file anyway; `Get-NVIDIA-DLSS.cmd` puts it back.
+1. 把它的 `version.dll` 放到 `target\release\victory.exe` 旁并改名 `winmm.dll`：victory.exe 导入的是 `winmm.dll` 而不是 `version.dll`，所以放在那里的 `version.dll` 永远不会被加载。模组的设置和日志也写在旁边。
+2. F1 → FRAME GEN TYPE → DLSS（AUTO 会连 AMD 的 FSR 3 文件一起加载进进程）。
+3. 在首次启动时于 victory.exe 旁生成的 `OptiScaler.ini` 里：
+   - `Dx12Upscaler=dlss` 和 `NvngxDlssPath=<仓库>\nvidia-sdk\Streamline\bin\x64\nvngx_dlss.dll`。不设这些，它找不到 NVIDIA 的 DLSS，会换上别的超分（XeSS，否则用它自己的 FSR）。
+   - `DisableFlipMetering=true`。开着 NVIDIA 的 flip metering 时，电脑在开帧生成后三分钟内冻死过两次（先是 6 倍，后是 3 倍）；驱动没恢复，只能重启机器。关掉后：两次运行、2 到 6 倍，共 7.5 分钟没冻。
+4. 把 `nvidia-sdk\Streamline\bin\x64\nvngx_dlssg.dll` 改名挪开。它在那里且开着 NVIDIA 的 DLSS 超分时，模组每次启动都会卡在设备交接（0xC0000409、0xC0000374）。这些卡本来也跑不了那个文件；`Get-NVIDIA-DLSS.cmd` 会把它放回去。
 
-The mod stays off in a process with a console window or console output, so the
-launcher starts the layer without a window and reads its output through a pipe
-(closing the launcher's window no longer ends the game). victory.exe started
-on its own (`victory.exe play`, a double click) has a console window, and the
-mod does not run there.
+模组在有控制台窗口或控制台输出的进程里会保持关闭，所以启动器不带窗口地启动兼容层，并通过管道读它的输出（关闭启动器窗口不再结束游戏）。单独启动的 victory.exe（`victory.exe play`、双击）有控制台窗口，模组在那里不工作。
 
-By Streamline's own count, frames shown for each one rendered: 2.00, 3.00,
-4.00, 5.00 and 6.00, status 0 throughout. Series S, DLSS balanced, 4x: 11.4
-frames a second rendered, 45.6 shown (306 s). Series X at 1080p upscaled: 9 to
-10 rendered, 45 to 61 shown at 5x and 6x.
+按 Streamline 自己的计数，每渲染一帧显示的帧数：2.00、3.00、4.00、5.00、6.00，全程状态 0。Series S、DLSS balanced、4 倍：渲染 11.4 帧，显示 45.6 帧（306 秒）。Series X 1080p 超分：5 倍和 6 倍下渲染 9 到 10 帧，显示 45 到 61 帧。
 
-Known: the process crashes when it ends (0xC0000005, after Streamline has shut
-down); one start in nine stopped during the device hand-over (an access
-violation in victory.exe) and the next one ran. The runs without a freeze also
-had `VICTORY_TEXTURE_ROOM_PERCENT=65`, which was not tested apart from flip
-metering. As with NVIDIA's, frames are generated only while the window has the
-focus.
+已知：进程结束时会崩（0xC0000005，在 Streamline 关闭之后）；九次启动里有一次卡在设备交接（victory.exe 里的访问违例），下一次就正常。没冻的那几次运行还带着 `VICTORY_TEXTURE_ROOM_PERCENT=65`，这一项没有与 flip metering 分开单独测。与 NVIDIA 的情况一样，只有窗口有焦点时才生成帧。
 
-## Limits
+## 限制
 
-- Motion vectors: blocks of wrong motion inside character silhouettes (likely
-  the heat-haze pass `731a39171b568298`) show as smearing with DLSS and as
-  warped shapes in generated frames.
-- The colour without the interface on Series X is a copy in front of one
-  known draw (the interface composite by its shaders, this build's); not yet
-  seen running in the title. Interface drawn into the frame by another
-  pipeline is not told apart. The interface's own colour and alpha are not
-  tagged there.
-- Camera matrices are made, not the title's (see above).
-- "presentCommon() was not observed" (Streamline, once a run, with DLSS and no
-  frame generation): our swap chain is not Streamline's then, so its common
-  plugin sees no present; it frees nothing it retired (what DLSS let go of when
-  the title's upscaler is destroyed stays allocated until the process ends).
-  `VICTORY_STREAMLINE_PRESENT=1` gives it the presents.
-- HDR output (a 16-bit float swap chain) is not supported by frame generation
-  (status 4).
-- Video memory: the title's FidelityFX context stays allocated beside DLSS's;
-  frame generation needs about 0.5 GB more at 1440p.
-- Latency: frame generation holds a frame back; it is meant for a base frame
-  rate of 60 and up.
-- `slShutdown` is not called in the title; the process ends with the title.
-  Where the title leaves through the C runtime's exit with frame generation
-  on, the process may fail fast at its very end as the check did without its
-  shutdown (exit code 0xC0000409): no fault of the run before it.
+- 运动矢量：角色轮廓内部有错误的运动块（很可能是热浪 pass `731a39171b568298`），在 DLSS 下表现为拖影，在生成的帧里表现为扭曲的形状。
+- Series X 上不带界面的颜色，是在一个已知绘制（按着色器识别的界面合成，本构建的）之前的一份复制；尚未在游戏里看到它实际运行。由其他管线画进画面的界面无法区分。界面自己的颜色和 alpha 在那里没有被标记。
+- 相机矩阵是我们构造的，不是游戏的（见上文）。
+- "presentCommon() was not observed"（Streamline，每次运行一条，发生在开 DLSS、不开帧生成时）：那时我们的交换链不是 Streamline 的，它的 common 插件看不到 present；它退役的资源一样都不释放（DLSS 在游戏的超分被销毁时放掉的东西，会一直占着到进程结束）。`VICTORY_STREAMLINE_PRESENT=1` 让它看到 present。
+- HDR 输出（16 位浮点交换链）帧生成不支持（状态 4）。
+- 显存：游戏的 FidelityFX 上下文会与 DLSS 的一起存在；1440p 下帧生成还要多约 0.5 GB。
+- 延迟：帧生成会压一帧；它是为 60 以上基础帧率设计的。
+- 游戏里不调用 `slShutdown`；进程随游戏一起结束。若游戏经 C 运行时 exit 退出时帧生成还开着，进程可能在最后快速失败，就像检查在没 shutdown 时那样（退出码 0xC0000409）：不是之前那次运行的故障。
 
-Credits: the FidelityFX description layouts and the image patch of the
-FidelityFX path are DexNom's (DexNom/VIctory, GPL-3.0-or-later).
+致谢：FidelityFX 描述布局以及 FidelityFX 路径的映像补丁来自 DexNom（DexNom/VIctory，GPL-3.0-or-later）。
+
+---
+
+**QQ 交流群：913918345**

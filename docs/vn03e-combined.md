@@ -1,35 +1,39 @@
-# Combined SR and frame-generation validation
+# SR 与帧生成的联合校验
 
-Run `upscaler-check --validate-framegen --combined --output 1920x1080 --frames 120 --focus-wait 60`. Keep the test window in front. Select SR with `VICTORY_DLSS_MODE` and supported FG multipliers with `VICTORY_FRAMEGEN_X`; `--lifecycle` exercises the existing seven phases. Combined runs accept 30..18000 frames; FG-only keeps its 600-frame bound.
+运行 `upscaler-check --validate-framegen --combined --output 1920x1080 --frames 120 --focus-wait 60`。把测试窗口保持在前面。用 `VICTORY_DLSS_MODE` 选 SR，用 `VICTORY_FRAMEGEN_X` 选受支持的 FG 倍率；`--lifecycle` 会跑现有的七个阶段。联合运行接受 30 到 18000 帧；仅 FG 时仍保持 600 帧的上限。
 
-Each frame evaluates SR at the SDK optimal render extent. The FP16 output feeds both HUD-less FG and the existing two-plane compositor with transparent UI, producing the RGBA8 swapchain input. Depth 0.5, zero motion and stationary split colours are initialized. History resets at phase start. First/final SR readbacks check all RGB pixels for finite/range validity and compare outer-quarter means with references. `VICTORY_CHECK_SKIP_EVALUATE=1` must fail on poisoned output. FG focus/count/DXGI acceptance is inherited from PR #527 (head 111c14ee32b0ab2165b99f78a06aeef4a0264597).
+每帧都在 SDK 最优渲染尺寸上求值 SR。该 FP16 输出同时喂给无 HUD 的 FG 和现有的双平面合成器（UI 透明），产生 RGBA8 交换链输入。初始化时设深度 0.5、运动为零、分割颜色静止。历史在阶段开始时重置。首次与最后一次 SR 回读检查所有 RGB 像素是否有限且在范围内，并把外侧四分之一区域的均值与参考比较。`VICTORY_CHECK_SKIP_EVALUATE=1` 必须在被污染的输上失败。FG 的焦点/计数/DXGI 接受判定沿用 PR #527（head 111c14ee32b0ab2165b99f78a06aeef4a0264597）。
 
-Each frame uses one frame-token index for the SR constants, the FG constants and the present markers (`VICTORY_CHECK_SPLIT_TOKEN=1` restores the earlier separate SR counter, for A/B only). SR is waited for by default, as every default-mode host submission is; `VICTORY_CHECK_SR_ASYNC=1` sends it unwaited on the direct queue, ordered before the compositor's present and fenced before its list is reset or its textures released. Each phase also logs its five slowest measured intervals with the advance/present/settle split, sleep lateness and SDK frames shown, the sampled local-VRAM usage peak, and the process private commit, peak private commit and peak working set (process-lifetime peaks).
+每帧对 SR 常量、FG 常量和 present 标记使用同一个帧令牌序号（`VICTORY_CHECK_SPLIT_TOKEN=1` 恢复早期分开的 SR 计数器，仅供 A/B 用）。默认会对 SR 做等待，与所有默认模式的宿主提交一样；`VICTORY_CHECK_SR_ASYNC=1` 让它在直接队列上不等待地发出，排在合成器的 present 之前，并在其列表重置或贴图释放之前设栅栏。每个阶段还会记录它最慢的五个计量区间（含 advance/present/settle 分解、睡眠迟到量和 SDK 显示的帧数）、采样到的本地显存占用峰值，以及进程私有提交量、私有提交峰值和工作集峰值（进程生命期峰值）。
 
-Readback reserves packed output storage before mapping and restores the actual entry resource state in the copy submission. Combined readback uses one synchronized submission instead of three. The SR-only wrapper retains its UAV entry state. Boundary logs distinguish readback and CPU inspection from measured presents.
+回读在映射之前预留打包输出存储，并在复制提交中恢复实际的入口资源状态。联合回读使用一次同步提交，而不是三次。仅 SR 的包装保留其 UAV 入口状态。边界日志会把回读和 CPU 检查与计量 present 区分开。
 
-## Validation
+## 校验
 
-Owner-run Windows RTX 5090 synthetic validation on a local integration of #527 plus this patch: debug build and four focused probe unit tests pass; scoped all-targets Clippy exits 0 with warnings; asset policy passes (293 files). Positive 120-frame combined smoke and expected skip-SR failure pass. Baseline and optimized matrices each pass five processes: 600-frame 2x and 6x, seven lifecycle phases, and two 3600-frame 2x runs. Matching frame-count SR hashes agree. Optimized executable SHA256: AB38669B2FBB6FB238497D2B1BF4D9DBBC4022E3AC464E4199666D5BAD61D3EC.
+维护者在 Windows RTX 5090 上对 #527 加本补丁的本地集成做的合成校验：调试构建与四个定点探针单元测试通过；限定范围的全目标 Clippy 退出码 0（有警告）；素材政策通过（293 个文件）。正向的 120 帧联合冒烟和预期的跳过 SR 失败均通过。基线矩阵与优化后矩阵各通过五个进程：600 帧的 2 倍与 6 倍、七个生命周期阶段、两次 3600 帧的 2 倍运行。相同帧数的 SR 哈希一致。优化后可执行文件 SHA256：AB38669B2FBB6FB238497D2B1BF4D9DBBC4022E3AC464E4199666D5BAD61D3EC。
 
-The 1 Hz sampled end-stage private-memory increment drops from 46.78 MiB to 31.62/31.63 MiB, approximately 15.15 MiB less. This is not a percentage reduction in whole-process memory or VRAM, and instantaneous peak memory is not established. Long-run host p50 is 0.920/0.922 ms before and 0.923/0.919 ms after; no FPS gain is claimed. One optimized lifecycle interval maximum of 42.739 ms is retained. Readback plus CPU checking takes about 0.53 s in this debug build outside measured frames; no matched before/after speed claim.
+以 1 Hz 采样的末段私有内存增量从 46.78 MiB 降到 31.62/31.63 MiB，约少 15.15 MiB。这不是整进程内存或显存的百分比降幅，瞬时内存峰值也未确立。长跑宿主 p50 之前是 0.920/0.922 ms，之后是 0.923/0.919 ms；不声称有 FPS 提升。优化后仍有一次生命周期区间最大值为 42.739 ms。在本调试构建里，回读加 CPU 检查在计量帧之外约花 0.53 秒；不声称有配对的前后速度对比。
 
-## Limits
+## 限制
 
-Static synthetic output does not establish generated-image quality, per-frame pixel correctness, physical scanout or leak freedom. Errors fail strictly; graceful fallback and device-loss recovery are not implemented. Repeat runs use fresh processes, not same-process SDK reinitialization. Lifecycle fixture replacement disables FG between phases and does not establish uninterrupted production toggling. Fullscreen, multi-minute stress, full-workspace/all-features suites and the 18000-frame maximum were not tested. Public contribution transplantation is checked separately from the tested local integration; it is not a new hardware run.
+静态合成输出不能确立生成图像的质量、逐帧像素正确性、物理扫描输出或无泄漏。错误会严格失败；优雅降级与设备丢失恢复未实现。重复运行使用新进程，而不是同进程内的 SDK 重新初始化。生命周期夹具的替换会在阶段之间关闭 FG，不能确立生产环境下不中断的切换。全屏、多分钟压力、全工作区/全特性套件以及 18000 帧上限未测试。公开贡献的移植情况是单独检查的，不等于已测的本地集成；它不是一次新的硬件运行。
 
-## Follow-up integration
+## 后续集成
 
-SR and FG now share a frame-token index. `VICTORY_CHECK_SR_ASYNC=1` opts into submitting SR without an immediate CPU wait; the default remains synchronous. The fixture waits on its own fence before reusing its command allocator or destroying resources. A Signal failure after submission, a failed fence wait, or device removal uses the existing fatal GPU failure path. These failures are not graceful fallback or recovery: continuing teardown without established completion would be unsafe.
+SR 与 FG 现在共享一个帧令牌序号。`VICTORY_CHECK_SR_ASYNC=1` 选择不立即做 CPU 等待地提交 SR；默认仍是同步。夹具在复用其命令分配器或销毁资源之前会等待自己的栅栏。提交后 Signal 失败、栅栏等待失败或设备被移除，都走既有的致命 GPU 失败路径。这些失败不属于优雅降级或恢复：在完成状态未确立的情况下继续拆除是不安全的。
 
-Slow-interval and process peak-memory diagnostics are included. The earlier 21-case RTX 5090 matrix on the follow-up source covered SR modes, 1080p/1440p/4K, supported FG multipliers, repeated processes, lifecycle, debug layer/GBV, and one 18000-frame run. That evidence supersedes the earlier untested-maximum statement for that revision only. Final integration checks are recorded separately; no temporal-quality or leak-free claim is added.
+已包含慢区间和进程峰值内存诊断。后续源码上早先那个 21 用例的 RTX 5090 矩阵覆盖了 SR 模式、1080p/1440p/4K、受支持的 FG 倍率、重复进程、生命周期、调试层/GBV，以及一次 18000 帧运行。那份证据只对该次修订取代此前「未测上限」的说法。最终集成检查单独记录；不新增时域画质或无泄漏的结论。
 
-## Opt-in acceptance extensions
+## 可选的接受度扩展
 
-`VICTORY_CHECK_DEGRADE=1` permits two initialization-time degradations: an FG request above the observed SDK maximum continues SR with FG off, and an SR fixture initialization error continues the existing native-resolution FG fixture. Default remains strict. Probe controls `VICTORY_CHECK_FG_CAP_2=1` restrict observed FG capability to at most2x, and `VICTORY_CHECK_SR_INIT_FAIL=1` injects an SR initialization error. These are controlled test scenarios, not proof of every driver/runtime failure mode. Runtime SR evaluation failures and unavailable FG runtime initialization still fail strictly.
+`VICTORY_CHECK_DEGRADE=1` 允许两种初始化期降级：FG 请求超过观察到的 SDK 上限时关闭 FG 继续 SR；SR 夹具初始化出错时继续使用既有的原生分辨率 FG 夹具。默认仍严格。探针控制 `VICTORY_CHECK_FG_CAP_2=1` 把观察到的 FG 能力限制在最多 2 倍，`VICTORY_CHECK_SR_INIT_FAIL=1` 注入一个 SR 初始化错误。这些是受控的测试场景，不能证明覆盖了每一种驱动/运行时故障模式。运行时 SR 求值失败和 FG 运行时初始化不可用仍严格失败。
 
-`VICTORY_CHECK_MOTION=1` moves a split-colour boundary one render pixel per frame with matching horizontal motion vectors. Every frame's SR output is checked for finite values and reference mismatch away from an8-output-pixel edge band (RGB tolerance0.05, at most0.1% bad checked channels). A unit negative control rejects stale/frozen reference positions and NaN. This is a narrow moving SR correctness check; the ignored edge band, disocclusion quality and generated FG image pixels are not validated. Full readback makes it unsuitable for timing/performance measurements.
+`VICTORY_CHECK_MOTION=1` 每帧让分割颜色边界移动一个渲染像素，并配上对应的水平运动矢量。每帧的 SR 输出都检查数值有限、且远离 8 输出像素宽边缘带处的参考失配（RGB 容差 0.05，坏掉的受检通道最多 0.1 %）。一个单元反向对照会拒绝陈旧/冻结的参考位置和 NaN。这是窄范围的移动 SR 正确性检查；被忽略的边缘带、去遮挡质量和生成 FG 图像的像素都未校验。完整回读使它不适合做计时/性能测量。
 
-`tools/vn03e-recover.ps1 -Exe <victory.exe>` supervises fresh probe processes, bounded to1..3 attempts and10..300seconds per child. Success requires a zero exit, SR readback, FG PASS and orderly shutdown. Timeout children are terminated and reaped; exhaustion returns1. Configure official runtime and reserve GPU before using it. Optional `-FaultExe`/`-PersistentFault` are test controls for a separately built fault-injection executable; they are not a production device-reset mechanism.
+`tools/vn03e-recover.ps1 -Exe <victory.exe>` 负责监管新的探针进程，限定 1 到 3 次尝试、每个子进程 10 到 300 秒。成功要求退出码为零、SR 回读、FG PASS 和有序关闭。超时的子进程会被终止并回收；用尽尝试则返回 1。使用前请配置好官方运行时并预留 GPU。可选的 `-FaultExe`/`-PersistentFault` 是供单独构建的故障注入可执行文件用的测试控制，不是生产用的设备复位机制。
 
-Final RTX5090 checks: FG-cap strict/degraded, SR-init strict/degraded and60-frame moving-reference cases all met expected verdicts. Recovery fault->healthy passed on attempt2; persistent fault stopped after2 attempts with exhaustion.5focused CPU tests, strict scoped all-target Clippy, build, and asset policy306files passed on the private integration. New GPU results do not include GBV or generated-frame image capture. Process-level recovery was owner-selected; same-process SDK/device reconstruction remains a separate future project.
+最终的 RTX 5090 检查：FG 上限的严格/降级、SR 初始化的严格/降级以及 60 帧移动参考用例都得到了预期判定。恢复场景「故障→健康」在第 2 次尝试通过；持续故障在 2 次尝试后用尽。在私有集成上，5 个定点 CPU 测试、限定范围的严格 Clippy、构建和素材政策（306 个文件）全部通过。新的 GPU 结果不含 GBV 和生成帧的图像捕获。进程级恢复是维护者选定的做法；同进程内的 SDK/设备重建仍是另一个独立课题。
+
+---
+
+**QQ 交流群：913918345**

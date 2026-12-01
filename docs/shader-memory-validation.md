@@ -1,55 +1,54 @@
-# Synthetic shader correctness and pressure reclamation
+# 合成着色器正确性与内存压力回收
 
+这项工作在既有上游修复之外补了四处着色器修正，以及只在压力下才回收空闲宿主列表和过大 fetch 缓冲的机制。新的着色器/内存测试使用自带的合成夹具；没有提供任何游戏、抓取的素材、着色器转储、游戏偏移或私有运行时日志。仓库既有的测试数据及其许可注意事项保持不变；这些提交没有新增或修改任何二进制/表数据块。不声称任何真实游戏正确性或 FPS 提升。
 
-This work supplements existing upstream fixes with four shader corrections and pressure-only reclamation of idle host lists and oversized fetch buffers. The new shader/memory tests use original synthetic fixtures; no game, captured asset, shader dump, game offset or private runtime log was supplied. Existing repository test data and its licensing caveats are unchanged; these commits add or modify no binary/table blob. No real-game correctness or FPS claim is made.
+## 当前合并树的校验
 
-## Current merged-tree validation
+上游基线：`64d4931b3dd90305134512b805fc98f04119fb6e`。最终测试源码：`b2a3dabad7daf0e7ba3943a0ace2515e487c25dd`。以 [PR #479](https://github.com/trustno1-coder/VIctory-NVIDIA/pull/479) 发布。
 
-Upstream base: `64d4931b3dd90305134512b805fc98f04119fb6e`. Final tested source: `b2a3dabad7daf0e7ba3943a0ace2515e487c25dd`. Published as [PR #479](https://github.com/trustno1-coder/VIctory-NVIDIA/pull/479).
+- 完整默认工作区：**1095 通过、0 失败、52 忽略**，其中含 **300 个着色器测试**。嵌套的 HLE 子进程结果不重复计数。
+- 集成后两套 Clippy 配置都通过；最终的辅助函数抽取也通过全目标/全特性 Clippy。素材政策：**294 个文件通过**。
+- 在 `e4641ee` 上，两个未过滤的 oracle 种子保留 **1199 次语义比对一致、1 个输入相等的歧义 SCC 用例未检查、0 处差异/拒绝**。中继与同步两种模式下的严格压力测试和两次突发的 32 MiB 完整回读测试通过。随后的 `b2a3dab` 抽取只是移动这些分支辅助函数、语句不变；只有可见性和空白有差异，已用文本比对和完整默认测试套件核实。
+- 压力计数器保住了实测的改善：空闲列表在中继下 **68 → 19**，同步下 **64 → 16**；fetch 容量两种模式都是 **32 → 16 MiB**。
+- 最后一次全特性工作区运行**按维护者要求因成本原因取消**，并未跑完。它被强制终止的退出码不是语义测试失败，部分通过的结果也不作为完整通过呈现。后续排队的可选兼容性运行同样被取消。下面较早的全特性/稳态/对照结果只属于它们明确钉住的那些修订。
+- 与新合并的可选 `VICTORY_ALLOCATOR_TRIM=1` 路径的兼容性尚未单独完成。上游基于年龄的裁剪与分配器/prelude 复用都保留；压力路径复用它自己的年龄计算并更新其裁剪计数器。
 
-- Full default workspace: **1095 passed, 0 failed, 52 ignored**, including **300 shader tests**. Nested HLE child results are not counted twice.
-- Both Clippy configurations passed after integration; the final helper extraction also passes all-targets/all-features Clippy. Asset policy: **294 files pass**.
-- On `e4641ee`, both unfiltered oracle seeds retain **1199 matching semantic comparisons, 1 ambiguous equal-input SCC case unchecked, 0 differences/refusals**. Relay and synchronous strict pressure and two-burst complete 32 MiB readback tests pass. The subsequent `b2a3dab` extraction moves these branch helpers without changing their statements; only visibility and whitespace differ, verified by text comparison and the full default suite.
-- Pressure counters retain the measured improvements: idle lists **68 -> 19** with relay and **64 -> 16** synchronously; fetch capacity **32 -> 16 MiB** in both modes.
-- The final all-features workspace run was **cancelled at the owner's request to reduce cost**, not completed. Its forced-termination exit is not a semantic test failure, and partial passing results are not presented as a full pass. Further optional queued compatibility runs were also cancelled. Older all-feature/steady-state/control results below belong only to their explicitly pinned revisions.
-- Compatibility with the newly merged optional `VICTORY_ALLOCATOR_TRIM=1` path has not been separately completed. Upstream's age-based trimming and allocator/prelude reuse are retained; the pressure path reuses its age calculation and updates its trim counter.
+集成改动：`16fb1d7` 解决三处上游冲突，同时保留两套着色器辅助函数和分配器/prelude 行为；`e4641ee` 复用上游的空闲年龄辅助函数并修掉两个新的取模类 Clippy 告警；`b2a3dab` 抽出分支状态辅助函数以满足既有的 lowerer 文件大小限制（652,482 字节对 655,360）。没有放宽任何政策限制。下面的历史测量不能替代这份合并树校验。
 
-Integration changes: `16fb1d7` resolves the three upstream conflicts while retaining both shader helper sets and allocator/prelude behavior; `e4641ee` reuses the upstream idle-age helper and fixes two new modulo Clippy findings; `b2a3dab` extracts branch-state helpers to meet the existing lowerer file-size limit (652482 bytes versus 655360). No policy limit was relaxed. The historical measurements below are not substituted for this merged-tree validation.
+## 修订与归属
 
-## Revisions and attribution
+上游基线：`df2daafeb1b2170931cf7a6eddff6de254841d9c`。
+合并后的生产实现：`1e050de66330baef94db9c972ea0b774f5eda2c1`。随后仅测试的细化是 `6e2171f2d98847dd083ea1409822aead90528dec`；它刷新模拟的压力，并在后续帧缩小这一数值之前采样突发容量。
 
-Upstream baseline: `df2daafeb1b2170931cf7a6eddff6de254841d9c`.
-Combined production implementation: `1e050de66330baef94db9c972ea0b774f5eda2c1`. The subsequent test-only refinement is `6e2171f2d98847dd083ea1409822aead90528dec`; it refreshes simulated pressure and samples burst capacity before later frames can shrink it.
+这是一份叠加式贡献。以下既有上游提交是前置条件，保留其原始提交与作者，不是本次新写的修复：
 
-This is a stacked contribution. These existing upstream submissions are prerequisites, with their original commits and authors retained, not newly authored fixes:
-
-| Prerequisite | Pinned head | Author | Purpose |
+| 前置 | 钉住的 head | 作者 | 用途 |
 |---|---|---|---|
-| #108 | `245cb85145bfd083e3df6769adf68dbdbb670340` | Caasares | Numeric wave64 mask halves |
-| #112, including #111 | `4ad8b9b4dd133bf1b2cfe5cb9ef25754f8fff38e` | simbaui4life | Landed scratch release and memory benchmark |
-| #116, including #70 | `d212aea94fe54c0bd2f616e3a7a30ae11b1cfc5f` | simbaui4life | Compare-mask correction and differential oracle |
-| #71 | `6f4813ca7337abedf4cbb7f02457e653de1562cc` | simbaui4life | Scalar condition codes and lane-index wrapping |
-| #73 | `6e16352fa263b634c9d5a9c88451999fdb27c01a` | simbaui4life | Scalar values across lane-divergent branches |
-| #425 | `7331b07bde8d7beca973f24a0575ca1866d034d4` | Togicx | Existing workspace CI and budget-test repairs |
+| #108 | `245cb85145bfd083e3df6769adf68dbdbb670340` | Caasares | 数值化的 wave64 掩码半区 |
+| #112（含 #111） | `4ad8b9b4dd133bf1b2cfe5cb9ef25754f8fff38e` | simbaui4life | 落地的暂存释放与内存基准 |
+| #116（含 #70） | `d212aea94fe54c0bd2f616e3a7a30ae11b1cfc5f` | simbaui4life | 比较掩码修正与差分 oracle |
+| #71 | `6f4813ca7337abedf4cbb7f02457e653de1562cc` | simbaui4life | 标量条件码与 lane 索引回绕 |
+| #73 | `6e16352fa263b634c9d5a9c88451999fdb27c01a` | simbaui4life | lane 分歧分支中的标量值 |
+| #425 | `7331b07bde8d7beca973f24a0575ca1866d034d4` | Togicx | 既有工作区 CI 与预算测试修复 |
 
-The #73/#116 integration preserves both lowerer changes and both regression suites. #70/#71/#73/#111/#112/#116 were closed without merging when inspected; closure is not presented as approval or rejection. The branch can be rebased as prerequisites land. #425 supplies the CI repairs; this contribution does not introduce another CI implementation.
+#73/#116 的集成保留了两处 lowerer 改动和两套回归测试。检查时 #70/#71/#73/#111/#112/#116 已被关闭而未合并；关闭既不代表批准也不代表拒绝。前置落地后本分支可以 rebase。#425 提供了 CI 修复；本贡献没有再引入一套 CI 实现。
 
-New implementation commits: `beec109a68ae4cd876a4a57b797157259538ca8d`, `53867f60f77d2e45c6bec44d864ceda71bfd708d`, and `1e050de66330baef94db9c972ea0b774f5eda2c1`. AI-assisted by OpenAI Codex; reviewed and tested as described below.
+新增实现提交：`beec109a68ae4cd876a4a57b797157259538ca8d`、`53867f60f77d2e45c6bec44d864ceda71bfd708d`、`1e050de66330baef94db9c972ea0b774f5eda2c1`。由 OpenAI Codex 辅助完成；按下文所述审查与测试。
 
-## Changes
+## 改动
 
-- A standalone first-lane read requests guest-wave layout/cross-half exchange when needed. Descriptor waterfall reads and groups of at most 32 threads retain their existing lowering; unnecessarily fixing the wave size broke WARP pipeline creation and is avoided.
-- Enable scalar/compare branch-state preservation by default for one complete 64-thread guest wave. Explicit `VICTORY_WAVE_WIDE=0` remains an opt-out; larger groups retain the existing opt-in rules.
-- Execute WRITELANE updates even when the destination lane is inactive in EXEC, including divergent regions. Preserve existing lane wrapping and empty-branch handling.
-- Keep intermediate mask phis live through uniform loop joins. This fixes numeric mask values silently turning into zero without globally enabling strict joins.
-- Under memory pressure, retire reset/GPU-complete idle host lists older than two seconds, retaining the newest 16 and all recently used lists. Release retired objects outside the pool lock.
-- Shrink a peak fetch allocation only under pressure after two seconds below that capacity, between completed fetch/CPU-merge operations. Retain 16 MiB allocation granularity; zero demand can release the allocation. Failed shrinking retains the usable old buffer. `VICTORY_IDLE_RECLAIM=0` disables the new reclamation for matched diagnostics.
+- 独立的 first-lane 读取在需要时会请求 guest wave 布局/半区交叉交换。描述符瀑布读取和最多 32 线程的分组保留原有降级方式；无谓地固定 wave 大小会破坏 WARP 管线创建，故避免。
+- 对一个完整的 64 线程 guest wave，默认启用标量/比较分支状态的保存。显式 `VICTORY_WAVE_WIDE=0` 仍可退出；更大的分组沿用原有的选择加入规则。
+- 即使目标 lane 在 EXEC 中不活跃（包括分歧区域），也执行 WRITELANE 更新。保留既有的 lane 回绕与空分支处理。
+- 让中间掩码 phi 在统一循环汇合处保持存活。这修掉了数值掩码悄悄变成零的问题，而不必全局启用严格汇合。
+- 内存压力下，退休超过两秒的已重置/GPU 已完成空闲宿主列表，保留最新的 16 个和所有最近用过的列表。在池锁之外释放退休对象。
+- 只在压力下、且低于该容量已两秒之后，于完成的 fetch/CPU 合并操作之间缩小峰值 fetch 分配。保留 16 MiB 分配粒度；需求为零时可释放分配。缩小失败则保留可用的旧缓冲。`VICTORY_IDLE_RECLAIM=0` 关闭这套新回收，用于配对诊断。
 
-The new byte-readback test forces every source piece to change in each of two bursts, requires fetch capacity to grow to at least 32 MiB each time, compares the complete 32 MiB result, then verifies that pressure reclaims lists and peak fetch capacity. It runs separately with and without relay. Reclamation depends on subsequent submissions/fetch calls; this is not a background idle-process collector.
+新的字节回读测试让每个源片段在两轮突发中各自全部变化，要求 fetch 容量每次都至少增长到 32 MiB，比较完整的 32 MiB 结果，然后验证压力确实回收了列表和峰值 fetch 容量。它在有中继和无中继下分别运行。回收依赖后续的提交/fetch 调用；它不是后台空闲进程回收器。
 
-## Environment and reproduction
+## 环境与复现
 
-Windows 11 build 26300, Rust 1.98.1 MSVC, RTX 5090 (32 GiB), driver 621.24, Ryzen 9 9950X3D, 192 GiB system RAM. Existing WARP cases also run. Exclusive GPU use, four Cargo/Rayon workers, serial tests, locked/offline dependencies, empty synthetic configuration and fresh per-process cache/data directories. Clear inherited `VICTORY_*` switches before each independent run.
+Windows 11 构建 26300、Rust 1.98.1 MSVC、RTX 5090（32 GiB）、驱动 621.24、Ryzen 9 9950X3D、192 GiB 系统内存。既有的 WARP 用例也会运行。独占使用 GPU、四个 Cargo/Rayon 工作线程、串行测试、锁定/离线依赖、空的合成配置、每进程全新的缓存/data 目录。每次独立运行前清空继承来的 `VICTORY_*` 开关。
 
 ```text
 cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -59,13 +58,13 @@ cargo test --workspace --locked -- --test-threads=1
 cargo test --workspace --all-features --locked -- --test-threads=1
 ```
 
-For the oracle, set `VICTORY_ORACLE_RUNS=200` and `VICTORY_ORACLE_SEED=1` or `2`, leave `VICTORY_ORACLE_AVOID` unset, then run:
+跑 oracle 时，设 `VICTORY_ORACLE_RUNS=200` 和 `VICTORY_ORACLE_SEED=1` 或 `2`，不要设 `VICTORY_ORACLE_AVOID`，然后运行：
 
 ```text
 cargo test -p victory-shader --lib --locked oracle_fuzz -- --ignored --nocapture --test-threads=1
 ```
 
-For each memory test use its own process; repeat with relay switches unset and with `VICTORY_RELAY=2`, `VICTORY_RELAY_COPY=1`:
+每个内存测试各用自己的进程；分别在未设中继开关、以及 `VICTORY_RELAY=2`、`VICTORY_RELAY_COPY=1` 下重复：
 
 ```text
 cargo test -p victory-gpu --lib --locked memory_bench_pressure_lets_idle_go -- --ignored --nocapture --test-threads=1
@@ -73,30 +72,35 @@ cargo test -p victory-gpu --lib --locked memory_bench_reclaims_and_regrows_with_
 cargo test -p victory-gpu --lib --locked memory_bench_steady_state -- --ignored --nocapture --test-threads=1
 ```
 
-Set `VICTORY_MEMBENCH_STRICT=1` for the pressure test. It simulates 1 GiB free RAM in the layer's test-only accounting; it does not exhaust physical RAM. Repeat with `VICTORY_IDLE_RECLAIM=0` for the negative control. Do not run these singleton/allocator benchmarks together in one process.
+压力测试设 `VICTORY_MEMBENCH_STRICT=1`。它在兼容层仅测试用的记账里模拟 1 GiB 可用内存；并不会真耗尽物理内存。用 `VICTORY_IDLE_RECLAIM=0` 重复一遍作反向对照。不要把这些单例/分配器基准放在同一进程里一起跑。
 
-## Historical results before upstream 64d4931
+## 上游 64d4931 之前的历史结果
 
-- Default workspace at `1e050de`: **1074 passed, 0 failed, 50 ignored**. Counts exclude the HLE test's nested child-process result, which would otherwise be counted twice. This includes **299 shader tests**, with 5 ignored.
-- All-features workspace at `6e2171f`: **1127 passed, 0 failed, 51 ignored**, also excluding the nested HLE child result. Production source matches `1e050de`; the later commit changes only the isolated regrowth fixture.
-- Both workspace/all-targets Clippy configurations with `-D warnings`: pass. The subsequent fixture-only refinement also passes all-targets/all-features GPU Clippy. Asset policy passes, including this report (290 files).
-- Unfiltered oracle on `6e2171f`, 200 generated programs per wave size per seed: seed 1 has wave32 199 matches and 1 unexamined equal-input min/max SCC case; wave64 default and exact both 200 matches. Seed 2 has 200 matches in each of wave32, wave64 default, and wave64 exact. **1199 semantic comparisons match; 1 is not checked; no refusals or differences in these two runs.**
-- Each new targeted fixture fails on its corresponding pre-fix control and passes after repair: standalone first-lane (16 cases), single-wave branch state (16), inactive WRITELANE destinations (80), and uniform-loop masks (6). Development unfiltered seed 1 exposed 16 failing assertions before the WRITELANE repair; seed 2 exposed 3 before the mask-phi repair. WARP size (8) and waterfall (22) regression subsets pass after narrowing first-lane wave sizing.
-- Strict pressure tests pass on `6e2171f` in relay and synchronous modes. Steady-state memory tests also pass in each mode.
-- Forced regrowth and complete byte comparisons pass on `6e2171f` in both modes: two bursts of 32 MiB each per process, four complete readbacks altogether. An earlier version of this test failed its synchronous capacity assertion after later frames; the fixture now refreshes the cached simulated pressure state between rounds and samples capacity immediately after the burst. Its data comparisons were not relaxed.
+- `1e050de` 上的默认工作区：**1074 通过、0 失败、50 忽略**。计数不含 HLE 测试的嵌套子进程结果，否则会重复计一次。其中含 **299 个着色器测试**，5 个忽略。
+- `6e2171f` 上的全特性工作区：**1127 通过、0 失败、51 忽略**，同样不含嵌套 HLE 子结果。生产源码与 `1e050de` 相同；后一个提交只改动了隔离的重增长夹具。
+- 两套工作区/全目标 Clippy 配 `-D warnings`：通过。随后仅改夹具的细化也通过全目标/全特性 GPU Clippy。素材政策通过，含本报告（290 个文件）。
+- `6e2171f` 上未过滤的 oracle，每种 wave 大小、每个种子 200 个生成程序：种子 1 在 wave32 上 199 个匹配、1 个输入相等的 min/max SCC 用例未检查；wave64 默认与精确两种都是 200 个匹配。种子 2 在 wave32、wave64 默认、wave64 精确三种下各 200 个匹配。**1199 次语义比对一致；1 个未检查；这两次运行中无拒绝、无差异。**
+- 每个新的定点夹具都在对应的修复前对照上失败、修复后通过：独立 first-lane（16 例）、单 wave 分支状态（16 例）、不活跃的 WRITELANE 目标（80 例）、统一循环掩码（6 例）。开发期未过滤种子 1 在 WRITELANE 修复前暴露了 16 个失败断言；种子 2 在掩码 phi 修复前暴露了 3 个。收窄 first-lane 的 wave 尺寸后，WARP 尺寸（8）和瀑布（22）的回归子集通过。
+- 严格压力测试在 `6e2171f` 上于中继和同步两种模式下通过。稳态内存测试在两种模式下也通过。
+- 强制重增长和完整字节比较在 `6e2171f` 上两种模式都通过：每进程两轮各 32 MiB 突发，共四次完整回读。该测试的早期版本在后续帧之后未能通过其同步容量断言；夹具现在在轮次之间刷新缓存的模拟压力状态，并在突发结束后立刻采样容量。其数据比较没有被放宽。
 
-Pressure census on `6e2171f` (single process per mode; after spike -> after 3.5 seconds of simulated pressure):
+`6e2171f` 上的压力普查（每种模式单进程；峰值之后 → 模拟压力 3.5 秒之后）：
 
-| Mode | Idle host lists | Fetch allocation |
+| 模式 | 空闲宿主列表 | fetch 分配 |
 |---|---:|---:|
-| Relay | 68 -> 19 | 32 -> 16 MiB |
-| Synchronous | 64 -> 16 | 32 -> 16 MiB |
+| 中继 | 68 → 19 | 32 → 16 MiB |
+| 同步 | 64 → 16 | 32 → 16 MiB |
 
-Recent lists may remain above the 16-list warm reserve. A matched negative control on `6e2171f` with `VICTORY_IDLE_RECLAIM=0` fails the strict test and retains 68 lists and a 32 MiB relay fetch allocation. This does not claim that all process memory returns to the pre-spike baseline, or that all pressure savings are caused by this patch: existing window and scratch reclamation also runs.
+最近的列表可能仍高于 16 个的保热储备。在 `6e2171f` 上用 `VICTORY_IDLE_RECLAIM=0` 做的配对反向对照未通过严格测试，并保留 68 个列表和 32 MiB 的中继 fetch 分配。这并不声称所有进程内存回到峰值前基线，也不声称所有压力节省都归因于本补丁：既有的窗口和暂存回收也在运行。
 
-The five default-ignored shader entries are: an explicit bitcode benchmark, the directory-input probe tool, the fuzz oracle (run separately above), strict-join propagation, and legacy denormal-mode expectations. The last two remain limitations below, not claimed passes. Other default-ignored workspace tests not expressly listed as separately executed here were not run.
-## Limits
+五个默认忽略的着色器条目是：一个显式的 bitcode 基准、目录输入探针工具、模糊 oracle（上文单独运行）、严格汇合传播，以及遗留的非规格化模式期望。后两个仍是下文的限制，不作为已通过的项。其他未在此明确列为单独执行过的、默认忽略的工作区测试并未运行。
 
-Finite synthetic fuzzing does not establish general shader correctness. Refused programs and ambiguous equal-input SCC cases are disclosed separately from matches. The pre-existing strict-join ignored test still fails with default settings and passes by rejecting an unsupported scalar-memory value with `VICTORY_STRICT_JOINS=1`; globally enabling rejection is not a semantic implementation. The legacy FP64-to-FP32 ignored test assumes flushed denormals, whereas the active test checks IEEE behavior; no target-mode evidence justified changing either expectation. Multi-wave synchronization and unsupported instructions retain upstream limitations.
+## 限制
 
-Memory reclamation does not return every process allocation to its warm baseline. Process private bytes are noisy and include allocator/driver retention. The bounded list/fetch counters are stronger evidence than a single process-memory difference. Exact wave semantics may require additional synchronization, so these results do not demonstrate an FPS gain. No allocation-failure injection or real-game workload was performed.
+有限的合成模糊测试不能确立通用的着色器正确性。被拒绝的程序和输入相等的歧义 SCC 用例与匹配结果分开披露。既有的严格汇合忽略测试在默认设置下仍失败，而在 `VICTORY_STRICT_JOINS=1` 时以拒绝一个不受支持的标量内存值的方式通过；全局启用拒绝并不是语义实现。遗留的 FP64→FP32 忽略测试假设非规格化刷新为零，而启用中的测试检查 IEEE 行为；没有目标模式的证据支持改动任一期望。多 wave 同步和不受支持的指令仍保留上游限制。
+
+内存回收不会让每个进程分配都回到其保热基线。进程私有字节数有噪声，还包含分配器/驱动的保留。有界的列表/fetch 计数器比单个进程内存差值更有说服力。精确的 wave 语义可能需要额外同步，所以这些结果不能说明有 FPS 提升。没有做分配失败注入，也没有跑真实游戏负载。
+
+---
+
+**QQ 交流群：913918345**
