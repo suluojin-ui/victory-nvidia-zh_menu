@@ -1,428 +1,264 @@
-# What was learned on the RX 7900 XTX (2026-11-23 to 2026-11-25)
+# 在 RX 7900 XTX 上学到的东西（2026-11-23 至 2026-11-25）
 
-One PC: i9-12900K (8 fast cores, 8 slow ones, 24 threads), 64 GB, Radeon RX 7900 XTX
-24 GB, Windows 11, 1440p, Series X profile. Figures are of diagnostics builds with a
-screenshot a second. Scenes are not the same from run to run, so read differences
-under about 5 % as nothing. What a switch does is in the comment where it is read.
+一台电脑：i9-12900K（8 快核、8 慢核，24 线程）、64 GB、Radeon RX 7900 XTX 24 GB、Windows 11、1440p、Series X 档。数字来自诊断构建，每秒一张截图。场景每次运行都不一样，所以 5 % 以下的差异当作没有。某个开关做什么，见读取它的那处注释。
 
-## Where a frame goes
+## 一帧的时间花在哪
 
-Median of whole runs, same part of the prologue: 280 ms, then 124, 103, 75, now 46-65.
-On the water (first boat mission) 46-53 ms.
+整次运行的中位数，同一段序章：280 ms，然后 124、103、75，现在 46–65。水面上（第一次开船任务）46–53 ms。
 
-The title needs 33 ms. Of a 55 ms frame on the water:
+游戏本身需要 33 ms。水面上 55 ms 的一帧里：
 
-- **The thread that prepares submissions: 48 ms.** It is the wall. Steps of the lists
-  18 (refreshes of host copies 10), steps done on the card 7, waiting for descriptor
-  records 6, asking the write watch 5, copies in the card's memory 4, the title's bytes
-  under shader writes 4.
-- **The card: about 41 ms busy**, the next wall.
-- **List calls: 36,000 a frame, 230 ms of work** spread over eight threads. In a street
-  chase 67,000 calls and 430 ms.
-- Descriptor records copied as plain bytes: 400,000 slots looked at, 40,000 mirrored a
-  frame, most of them empty.
-- Landing what shaders wrote: 16 MB a frame put as dwords, on a thread of its own.
+- **准备提交的那个线程：48 ms。** 这是真正的墙。列表的各步 18（宿主副本的刷新 10）、在显卡上完成的步骤 7、等描述符记录 6、询问写监视 5、显卡内存里的复制 4、着色器写入之下的游戏字节 4。
+- **显卡：约 41 ms 忙**，下一道墙。
+- **列表调用：每帧 36,000 次，230 ms 的工作**，摊在八个线程上。街道追车时 67,000 次调用、430 ms。
+- 作为裸字节复制的描述符记录：查看 400,000 个槽位，每帧镜像 40,000 个，多数是空的。
+- 落地着色器写入的内容：每帧 16 MB 按 dword 写入，用单独的线程。
 
-## The one idea behind most of it
+## 大部分改动背后的同一个想法
 
-On the console the CPU and the graphics processor share memory. Here they do not, so
-everything one writes and the other reads must be noticed and moved. Every large cost
-is one of four: **noticing** writes of the title (write watch, guards), **noticing**
-writes of shaders (hashes on the card, compares on the CPU), **moving** them, and
-**waiting** until an order is safe. Gains came from making each of them narrower
-(dwords, not pages), wider (threads, AVX2) or later (on the card, behind the frame),
-in that order of size:
+在主机上 CPU 和图形处理器共享内存。这里不共享，所以一方写、另一方读的东西都必须被发现并搬运。每一项大开销都是四类之一：**发现**游戏的写入（写监视、守卫）、**发现**着色器的写入（显卡上做哈希、CPU 上做比较）、**搬运**它们、以及**等待**到某个顺序安全。收益来自把每一项做得更窄（按 dword 而不按页）、更宽（多线程、AVX2）或更晚（放到显卡上、放到帧之后），按收益从大到小：
 
-| What | Frame before | after |
+| 项目 | 之前 | 之后 |
 |---|---|---|
-| Descriptor records of draws' tables left to the draws | 280 ms | about 124 |
-| Our hash passes over card copies, 64 threads a piece | card 79 ms | 66 |
-| Preparing on a thread of its own, refreshes and records spread | 103 | 75 |
-| List calls written down and translated by eight threads (`VICTORY_THIN`) | 75 | 68 |
-| Submissions joined, card steps, textures sent ahead | 68 | about 63 |
-| Title bytes under shader writes compared with AVX2 on six threads | 14 ms of it | 4-7 |
-| Stores into guarded memory looked at first, fewer guards reset | 69 ms of threads' time | about 6 |
+| 绘制的描述符记录交给绘制自己处理 | 280 ms | 约 124 |
+| 我们对显卡副本的哈希 pass，每次 64 线程 | 显卡 79 ms | 66 |
+| 在单独线程上准备，刷新与记录分散 | 103 | 75 |
+| 列表调用记下来并由八个线程翻译（`VICTORY_THIN`） | 75 | 68 |
+| 提交合并、显卡步骤、贴图提前发送 | 68 | 约 63 |
+| 着色器写入之下的游戏字节，六线程 AVX2 比较 | 其中 14 ms | 4–7 |
+| 先看写入受守卫内存的存储、减少守卫重置 | 69 ms 线程时间 | 约 6 |
 
-(Each figure is from the run in which it was measured; they overlap and do not add up.)
+（每个数字来自测它的那次运行；彼此有重叠，不能相加。）
 
-## Faults found, and what they were
+## 找到的故障，以及它们到底是什么
 
-- **Boats sank, the sea plane went under.** The ocean's height and displacement maps are
-  textures that compute passes write and the title's physics sample on the CPU. They were
-  never brought back to title memory. Fixed by Geckomacabre's read-back as merged in
-  fxceless/victory-fork f5c03f3b; on by default here (`VICTORY_TEXTURE_BACK=0`: off).
-  With it the boat stays up through a whole run; without it sank in every one.
-- **A device loss about every 16 minutes**: a page fault inside a texture made in the same
-  tenth of a second. A slot showed it before its upload had run.
-  `VICTORY_SHOW_AFTER=1`; none in the sessions since (likely fixed, not proven).
-- **A rare lost write** (6 of 200 runs of a stress test): a view was mapped between our
-  look at its guards and our lock, and views were opened one after another. None in 603
-  runs after.
-- **Blocky patches**: indirect dispatches cut at 65,535 groups.
-- **Square holes and dashed edges in shadows**: pixel shaders that read their quad's
-  neighbours with wave reads; on AMD helper lanes take no part in them.
-- **Cube reflections too blurred, wrong materials**: DXIL's `Log` is base 2, and
-  normalized buffer codes were one step off.
-- **Every ray missed**: the dispatch flag that says counts are threads, not groups.
+- **船会沉，海面会陷下去。** 海洋的高度图和位移图是计算 pass 写的贴图，而游戏的物理在 CPU 上采样它们。它们从来没被带回游戏内存。由 Geckomacmabre 的回读修好，按 fxceless/victory-fork f5c03f3b 合并；这里默认开（`VICTORY_TEXTURE_BACK=0` 关闭）。开着它，船整次运行都浮着；不开，每次都沉。
+- **大约每 16 分钟一次设备丢失**：故障发生在同一十分之一秒内创建的贴图里。某个槽位在其上传还没执行时就把它显示出来了。`VICTORY_SHOW_AFTER=1`；此后各次会话里没再出现（很可能已修，未证实）。
+- **极少见的丢写**（压力测试 200 次运行里 6 次）：在我们查看它的守卫与加锁之间有一个视图被映射，而视图是逐个打开的。此后 603 次运行没有一次。
+- **块状补丁**：间接 dispatch 被 65,535 组的上限截断。
+- **阴影里的方洞和虚线边**：那些用 wave 读来读同一 quad 邻居的像素着色器；在 AMD 上辅助 lane 不参与。
+- **立方体反射太糊、材质不对**：DXIL 的 `Log` 是以 2 为底，而归一化缓冲的编码差了一步。
+- **每条光线都 miss**：那个说明计数是线程数而不是组数的 dispatch 标志。
 
-## Measured and not worth it
+## 量过，但不值得
 
-- Unordered early pipelines for everything (AMD's compiler crashed).
-- Series S profile, smaller textures, a second drawing queue, `ASYNC_SUBMIT` off.
-- Mapping pages on sixteen threads: no more pages mapped, frames longer.
-- Scalar buffer loads four dwords a call (`VICTORY_SHADER_OPT=127`): no gain on this card.
-- Wave sizes, fused multiply-adds, fast reciprocals, raw picked buffers, leaving out
-  barriers: nothing to 0.1 ms each. Exact RDNA float rules (`VICTORY_RDNA_FLOAT`): 0.8 ms.
-- Running the console's shader code natively on the card: the Windows driver takes no raw
-  code, the two generations differ, and a Vulkan host layer ends at the same compiler. What
-  is left to gain from shader code was guessed at under 1 ms.
-- An on-screen panel of numbers (`VICTORY_PANEL`): it helps finding where a frame goes but
-  costs some, so it is off and F3 shows it.
+- 所有管线都无序提前创建（AMD 的编译器崩了）。
+- Series S 档、更小的贴图、第二条绘制队列、关掉 `ASYNC_SUBMIT`。
+- 在十六个线程上映射页：映射的页没变多，帧反而更长。
+- 标量缓冲加载每次四个 dword（`VICTORY_SHADER_OPT=127`）：这张卡上没有收益。
+- wave 尺寸、融合乘加、快速倒数、裸挑选缓冲、省掉屏障：各自 0 到 0.1 ms。精确的 RDNA 浮点规则（`VICTORY_RDNA_FLOAT`）：0.8 ms。
+- 在显卡上原生跑主机的着色器代码：Windows 驱动不接受裸代码，两代硬件不同，而 Vulkan 宿主层最后也落到同一个编译器。着色器代码还能榨出的，估计不到 1 ms。
+- 屏幕上的一堆数字面板（`VICTORY_PANEL`）：它有助于找出一帧的时间去向，但也有一点成本，所以默认关，用 F3 显示。
 
-## What is next
+## 接下来
 
-1. The preparing thread: split what one submission does over two threads in a row; ask
-   for the next submission while this one is sent; view the card's own buffers where fills
-   copy them now.
-2. The card: small buffers' copies in its own memory (`VICTORY_CARD_BUFFERS_MIN_KB=64`,
-   after fxceless c36971b2; not measured here yet), and the passes that run for nothing
-   without rays.
-3. Stalls: 270-660 s of a session were full of frames over 200 ms, almost all while new
-   pipelines were made. `victory warm`, and a quarter of the workers for the slow ones.
-4. Outdoor flicker: suspected to be one bad indirect record that uses up its list's
-   budget, so that every later draw of it is empty. The log's frame line counts them;
-   `VICTORY_INDIRECT_REST=0` is the experiment.
-5. Memory, 40-46 GB private: lists' allocators 9 GB, windows 7, uploads 4
-   (`VICTORY_MEMORY_MAP=1` lists it).
+1. 准备线程：把一次提交做的事拆到两个线程上串行；在发出这次提交时就去准备下一次；在填充要复制的地方就地查看显卡自己的缓冲。
+2. 显卡：小缓冲在自己的显存里复制（`VICTORY_CARD_BUFFERS_MIN_KB=64`，沿用 fxceless c36971b2；这里还没测），以及那些在没有光追时白跑的 pass。
+3. 卡顿：一次会话里有 270–660 秒全是超过 200 ms 的帧，几乎全在新建管线时。用 `victory warm`，并给慢的那些分配四分之一的线程。
+4. 户外闪烁：怀疑是某一条坏的间接记录吃光了它所在列表的预算，导致它之后每个绘制都是空的。日志的帧行会统计它们；`VICTORY_INDIRECT_REST=0` 是实验开关。
+5. 内存，私有 40–46 GB：列表的分配器 9 GB、窗口 7、上传 4（`VICTORY_MEMORY_MAP=1` 会列出来）。
 
-## The other repositories, compared
+## 与其他仓库的对比
 
-Read up to 2026-11-25: Marvisak/VIctory, fxceless/victory-fork, DexNom/VIctory,
-Belobug/VIctory-Belobug-AMD, FQY55kai/ZJOU-VICTORY. What was taken is in the history,
-each commit naming its source. In short:
+读到 2026-11-25：Marvisak/VIctory、fxceless/victory-fork、DexNom/VIctory、Belobug/VIctory-Belobug-AMD、FQY55kai/ZJOU-VICTORY。取用的内容都在历史里，每个提交都标了来源。简要地：
 
-- Marvisak's commits hardly apply any more; nearly all of what they fix is here, often
-  another way. Taken: nearest normalized codes, d16 views, shader model flags.
-- fxceless: the base. Newest taken: texture read-back, small buffers on the card, hashes
-  over a buffer's own bytes.
-- DexNom: thread counts of ray dispatches, cube gradients, joined sparse ranges.
-- Belobug: pipeline workers for screen passes, the ambient stand-in's idea, pipeline and
-  constant buffer bookkeeping (romainhedouin).
-- ZJOU: render targets not set again; some shader corrections are being looked at.
+- Marvisak 的提交几乎都打不上了；它们修的东西这里基本都有，往往换了另一种做法。取用了：最近的归一化编码、d16 视图、着色器模型标志。
+- fxceless：基础。最新取用：贴图回读、显卡上的小缓冲、按缓冲自身字节做哈希。
+- DexNom：光线 dispatch 的线程数、立方体梯度、合并的稀疏区间。
+- Belobug：屏幕 pass 的管线工作线程、环境光替身的思路、管线与常量缓冲记账（romainhedouin）。
+- ZJOU：不重复设置渲染目标；一些着色器修正正在看。
 
-# What was learned on an RTX 5070 Ti Laptop (2026-11-27 to 2026-11-28)
+# 在 RTX 5070 Ti 笔记本上学到的东西（2026-11-27 至 2026-11-28）
 
-One PC: i9-14900HX, 32 GB, RTX 5070 Ti Laptop 12 GB, Windows 11 26100, Series X profile
-(and Series S for the DLSS runs), release and diagnostics builds. Windows are aligned by
-index and kept only where `draws/frame` agrees within 5 %, and medians are used, never
-means — the same run's own fps average has read 7.76 where its median read 2.44.
+一台电脑：i9-14900HX、32 GB、RTX 5070 Ti 笔记本 12 GB、Windows 11 26100、Series X 档（DLSS 那几次用 Series S），release 与诊断构建。窗口按索引对齐，只在 `draws/frame` 相差 5 % 以内时保留，并且只用中位数、从不用均值——同一次运行自己的 fps 平均值读到过 7.76，而其中位数是 2.44。
 
-## Where a frame goes here
+## 这里一帧的时间花在哪
 
-Series X, in the world: **383-410 ms median**. Of it, `preparing` on the submitting thread
-161-375 ms, the card 177-290 ms, copying back 57-85 ms, and the three overlap.
+Series X，在世界里：**中位数 383–410 ms**。其中提交线程上的 `preparing` 161–375 ms、显卡 177–290 ms、回拷 57–85 ms，三者重叠。
 
-Inside `preparing`, the largest single item is a settle waiting for the card — **226-326 ms**
-— and a microsecond breakdown by what was read (added while measuring this) shows it is
-**all one thing: a fill of upload memory**. The blame line then names the blocker: a fill of
-`0x20` bytes waits for shader writes declared over `0x11600000+0xae00000` — 174 MB. That
-range is the view's own extent (`descriptor/host.rs` `buffer_copy`), not an over-wide guess,
-so tightening it is not available; `VICTORY_ROOT_UAV_MB` only bounds the root path and
-changes nothing here (310.5 / 334.5 / 341.8 ms at default / 4 MB / 1 MB).
+在 `preparing` 内部，最大的一项是等显卡的 settle——**226–326 ms**——而按「读的是什么」做的微秒级分解（测这件事时加的）显示它**全都是一件事：一次上传内存的填充**。归因行随后指出阻塞者：一次 `0x20` 字节的填充要等声明在 `0x11600000+0xae00000` 上的着色器写入——174 MB。那个区间是视图自身的范围（`descriptor/host.rs` 的 `buffer_copy`），不是过宽的猜测，所以没法收窄；`VICTORY_ROOT_UAV_MB` 只约束根路径那条，在这里不起作用（默认 / 4 MB / 1 MB 时分别是 310.5 / 334.5 / 341.8 ms）。
 
-`card_steps.rs` describes the same phenomenon from the AMD side (a 480-byte constant buffer
-waiting on eleven skinning dispatches that write through one 174 MB heap view).
-`VICTORY_FILL_TITLE=1` moves the wait — read-wait 310 -> 226 ms and preparing 236 -> 117 ms
-— but the frame median stays at 404 ms: the buckets trade places.
+`card_steps.rs` 从 AMD 那侧描述了同一现象（一个 480 字节的常量缓冲在等十一次蒙皮 dispatch，而那些 dispatch 通过一个 174 MB 的堆视图写入）。`VICTORY_FILL_TITLE=1` 把等待挪了位置——读等待 310 → 226 ms、preparing 236 → 117 ms——但帧中位数仍是 404 ms：桶换了位置而已。
 
-## Five things that did not move this frame, and the numbers
+## 五件没有推动这一帧的事，以及数字
 
-Each of these shortens work the frame does not wait on here. Reporting them so the next
-person does not spend the days again:
+下面每一项缩短的都是这一帧在这里并不等待的工作。写下来，好让下一个人不必再花那些天：
 
-| What was tried | What it changed | Frame |
+| 试了什么 | 改变了什么 | 帧 |
 |---|---|---|
-| Leaving both shadow masks out | GPU -44 ms, fps 5.02 -> 6.46 | interiors and hair go dark, so not a fix |
-| Halving the non-hair mask's dispatch | nothing measurable | the switch was not reaching that pass (indirect), retracted |
-| Another branch's pipeline group (`-Fast`) | GPU -21 % (389 -> 308 ms) | 2.40 -> 2.40 fps |
-| Striping the mapping lock, 4 stripes | GPU -24 %, and submit lock wait 202 -> 23 ms | 2.44 -> 2.36 fps; the win is only in **loading** frames: 499 -> 258 ms |
-| DLSS Super Resolution, once the files were complete | 1.00 upscalings a frame, 375 done, none failed | 400 ms against 399 without it |
-| The title's own upscaler set lower (`fsrQuality` 2 -> 4) | internal resolution clearly lower | 406 ms against 400 |
+| 两个阴影掩码都省掉 | 显卡 −44 ms，fps 5.02 → 6.46 | 室内和头发变黑，所以不是解法 |
+| 把非头发掩码的 dispatch 减半 | 测不出任何变化 | 开关没到那个 pass（间接的），已撤回 |
+| 另一个分支的管线组（`-Fast`） | 显卡 −21 %（389 → 308 ms） | 2.40 → 2.40 fps |
+| 把映射锁分条，4 条 | 显卡 −24 %，提交锁等待 202 → 23 ms | 2.44 → 2.36 fps；收益只在**加载**帧上：499 → 258 ms |
+| DLSS 超分，在文件补齐之后 | 每帧 1.00 次超分，完成 375 次，零失败 | 400 ms 对不装的 399 |
+| 把游戏自带的超分设更低（`fsrQuality` 2 → 4） | 内部分辨率明显降低 | 406 ms 对 400 |
 
-The last two make the point best: **lowering what the card renders changes nothing**, so
-this frame is not limited by pixel work, and the `on the GPU` figure is not pure execution
-time either — it moves with the queue.
+最后两项最能说明问题：**降低显卡渲染的东西毫无改变**，所以这一帧不受像素工作限制，而 `on the GPU` 那个数字也不是纯执行时间——它会随队列移动。
 
-## Faults found
+## 找到的故障
 
-- **No DLSS at all, for days, without a word.** `victory.exe upscaler-check` said
-  "DLSS NOT supported ... feature missing" against a Streamline folder that had
-  `sl.dlss_g.dll` but no `sl.dlss.dll` or `nvngx_dlss.dll`. `victory.exe get-dlss` fixed it
-  and the same check then said "DLSS supported, frame generation supported". Worth having
-  the check say which file is missing, not just which feature.
-- **A MiB count that wrapped.** `VICTORY_UPLOAD_QUEUE` parsed a MiB count with
-  `mebibytes << 20`, so a large enough setting became a small gate. `checked_mul` now, with a
-  test, found by ANDREANIADS reading the pull request.
-- **A pad that was never there.** The title's XInput slot asked the system `XInputGetState`,
-  which answers 1167 on all four slots for a GameInput synthetic pad; loading
-  `Microsoft GameInput\x64\XInput1_3.dll` first makes the pad appear.
+- **好几天完全没有 DLSS，而它一句话都不说。** 面对一个只有 `sl.dlss_g.dll`、没有 `sl.dlss.dll` 或 `nvngx_dlss.dll` 的 Streamline 文件夹，`victory.exe upscaler-check` 说 "DLSS NOT supported ... feature missing"。`victory.exe get-dlss` 修好了它，同样的检查随后说 "DLSS supported, frame generation supported"。这个检查值得说出缺的是哪个文件，而不只是哪个特性。
+- **一个会回绕的 MiB 计数。** `VICTORY_UPLOAD_QUEUE` 用 `mebibytes << 20` 解析 MiB 数，于是足够大的设置变成了很小的闸门。现在用 `checked_mul`，并加了测试；是 ANDREANIADS 读 pull request 时发现的。
+- **一个从来就不在的手柄。** 游戏的 XInput 槽位问系统要 `XInputGetState`，而对一个 GameInput 合成手柄，四个槽位都答 1167；先加载 `Microsoft GameInput\x64\XInput1_3.dll` 手柄就出现了。
 
-## The one lever left
+## 剩下的唯一杠杆
 
-Since neither GPU work nor internal resolution moves the frame, what is left is the
-submission pipeline itself: every submission is prepared, sent, waited for and copied back
-before the next is looked at (`VICTORY_LATE_WAIT` off by default, and its two stages moved
-preparing 105 -> 69 ms while the frame stayed put). Two frames in flight end to end —
-`settle`, the relay that lands flights, `copied_read`, the queue behind — is the next thing
-worth measuring, and the only one of these that can plausibly reach 15 fps at Series X.
+既然显卡工作和内部分辨率都不推动这一帧，剩下的就是提交流水线本身：每次提交都要被准备、发出、等待、回拷，然后才看下一次（`VICTORY_LATE_WAIT` 默认关，而它的两级把 preparing 从 105 推到 69 ms，帧却不动）。端到端两帧在飞——`settle`、把它们落地的中继、`copied_read`、后面的队列——是下一件值得测的事，也是这些里唯一有可能在 Series X 档达到 15 帧的。
 
-# What was learned on an RTX 5080 (2026-11-27)
+# 在 RTX 5080 上学到的东西（2026-11-27）
 
-One PC: Ryzen 9 9950X3D (16 cores, 32 threads), 64 GB, RTX 5080 16 GB (driver 621.24),
-Windows 11 26300, NVMe SSD. Series X profile, 2560x1440 output, DLSS Performance, frame
-generation off, diagnostics build at `df2daaf`, pipelines made ahead with `victory warm`.
-Two runs over the same stretch of the title, from the same save: the cutscenes of Lucia's
-arrest, the café and the prison interview, then Jason's introduction on the boat and a
-minute standing still on it. Run A with the launcher's settings, run B the same plus
-`VICTORY_BVH_BUILDER=1` (and `VICTORY_BVH_TRACE=1`). Figures are the log's ten-second lines;
-"steady" is the last 70 s of each run, on the boat, where `draws/frame` agrees within 5 %.
+一台电脑：Ryzen 9 9950X3D（16 核 32 线程）、64 GB、RTX 5080 16 GB（驱动 621.24）、Windows 11 26300、NVMe SSD。Series X 档、2560x1440 输出、DLSS Performance、关帧生成，诊断构建在 `df2daaf`，管线用 `victory warm` 提前建好。同一段游戏、同一存档跑两次：Lucia 被捕、咖啡馆和监狱采访的过场，然后 Jason 在船上的登场和站在船上不动的一分钟。运行 A 用启动器设置，运行 B 再加上 `VICTORY_BVH_BUILDER=1`（以及 `VICTORY_BVH_TRACE=1`）。数字取自日志的十秒行；"稳定"指每次运行最后 70 秒、在船上、`draws/frame` 相差 5 % 以内的部分。
 
-## Without the builder: the card waits for us
+## 不开 builder：显卡在等我们
 
-| Run A | Median of the run | Steady (boat) |
+| 运行 A | 整次运行中位数 | 稳定（船上） |
 |---|---|---|
-| Frames a second | 35.2 (p10 26.1, p90 45.2) | 34-38 |
-| Frame | 28.4 ms | 26-29 ms |
-| `preparing` | 21.1 ms | 20-22 ms |
-| The card busy, by its own clock | 71 % | 68-87 % |
-| Draws dropped without a host pipeline | 127 a frame | 80-90 |
+| 每秒帧数 | 35.2（p10 26.1，p90 45.2） | 34–38 |
+| 帧 | 28.4 ms | 26–29 ms |
+| `preparing` | 21.1 ms | 20–22 ms |
+| 显卡按自己的时钟忙碌 | 71 % | 68–87 % |
+| 因缺宿主管线被丢弃的绘制 | 每帧 127 | 80–90 |
 
-The card is idle 8-9 ms of a frame, and the log names that time as "while the submitting
-thread was working (the card idle behind us)". On this card the frame is the submitting
-thread's, as on the 7900 XTX.
+显卡在一帧里有 8–9 ms 空闲，日志把那段时间标为「提交线程在工作时（显卡在我们后面闲着）」。在这张卡上，一帧属于提交线程，与 7900 XTX 上一样。
 
-## With the builder: the cost is on the CPU here, not on the card
+## 开 builder：代价在 CPU 上，不在这张卡上
 
-| Steady, on the boat | A | B (`VICTORY_BVH_BUILDER=1`) |
+| 稳定，船上 | A | B（`VICTORY_BVH_BUILDER=1`） |
 |---|---|---|
-| Frames a second | ~35 | ~23.5 |
-| Frame | ~28 ms | ~42 ms |
+| 每秒帧数 | 约 35 | 约 23.5 |
+| 帧 | 约 28 ms | 约 42 ms |
 | `preparing` | 20.5 ms | 31 ms |
-| The submitting thread worked | 26.5 ms | 44.4 ms |
-| The card busy | 68-87 % | 62-84 % |
-| The card idle behind us | ~8 ms | 8-15 ms |
-| Copies (frame line) | 10.0 ms, 37 MB | 15.1 ms, 41 MB |
-| Copying back (relay) | 5.2 ms | 9.1 ms |
-| Landing: merging what was fetched | 1.6 ms | 4.9 ms |
-| Landing threads waiting for the title's bytes going in | 1.1 ms | 9.5 ms |
-| Draws dropped without a host pipeline | 80-90 a frame | 1 |
+| 提交线程的工作 | 26.5 ms | 44.4 ms |
+| 显卡忙碌 | 68–87 % | 62–84 % |
+| 显卡在我们后面空闲 | 约 8 ms | 8–15 ms |
+| 复制（帧行） | 10.0 ms，37 MB | 15.1 ms，41 MB |
+| 回拷（中继） | 5.2 ms | 9.1 ms |
+| 落地：合并取回的内容 | 1.6 ms | 4.9 ms |
+| 落地线程等游戏字节写入 | 1.1 ms | 9.5 ms |
+| 因缺宿主管线被丢弃的绘制 | 每帧 80–90 | 1 |
 
-On the 7900 XTX the builder cost some 40 ms of the card a frame (`fork-ray-tracing.md`).
-On the RTX 5080 the card keeps its headroom and is still idle behind the submitting thread;
-what grows is our side of title memory by address (23,810 pages, 1.5 GB in 25 arenas, about
-24 pages a frame touched with no copy): copies, copying back and landing. So here 30 fps
-with the title's ray tracing is the same problem as 30 fps without it, the submitting
-thread, plus about 10 ms of landing and copies.
+在 7900 XTX 上，builder 每帧要花显卡约 40 ms（`fork-ray-tracing.md`）。在 RTX 5080 上显卡保住了余量、仍在提交线程后面闲着；增长的是我们这侧的「按地址访问的游戏内存」（23,810 页，25 个 arena 里 1.5 GB，每帧触及约 24 页且无复制）：复制、回拷和落地。所以这里的 30 帧与「没有光追时的 30 帧」是同一个问题——提交线程——再加约 10 ms 的落地与复制。
 
-The 127 draws a frame dropped in run A are 1 in run B: they are passes that need the
-builder's pipelines.
+运行 A 里每帧被丢弃的 127 个绘制，在运行 B 里是 1 个：它们是需要 builder 管线的 pass。
 
-## The first minutes with the builder
+## 开 builder 的最初几分钟
 
-Run B was made twice; the second time after a `victory warm` that found nothing left to
-make (88,605 pipelines known, all made before). Both times the first three minutes of the
-cutscenes ran at 1-4 frames a second (frames of 270-930 ms), and both times the boat settled
-at the same figures (second run: 21-25 fps, 39-47 ms, `preparing` 27-31 ms). So the slow
-start is not pipelines missing from the driver's cache. What the log shows in it:
+运行 B 做了两次；第二次是在一次 `victory warm` 之后，那次没发现还有要建的（已知 88,605 条管线，全部早已建好）。两次过场的前三分钟都跑在每秒 1–4 帧（每帧 270–930 ms），两次船上的数字都一样（第二次：21–25 帧，39–47 ms，`preparing` 27–31 ms）。可见慢启动不是驱动缓存里缺管线。日志里显示的是：
 
-- The builder unpacking the shipped static structures: 700-1,040 builder dispatches a
-  frame, 30-75 MB of packed structures arriving every ten seconds, 500-1,050 pages a frame
-  touched that had no copy yet. After about two minutes it falls to 180-280 dispatches.
-- Pipelines still being made: about 1,100 in flight at the start, drained after 3.5 min
-  (run A, same build and book: about 830, drained in one minute).
-- The card 6-20 % busy and, of a 270 ms frame, about 190 ms "while the title had not
-  submitted": the title itself is not giving us work then. What it waits for is not shown
-  by these lines.
+- builder 在解包随游戏发布的静态结构：每帧 700–1,040 次 builder dispatch，每十秒到达 30–75 MB 打包结构，每帧触及 500–1,050 个还没有副本的页。约两分钟后降到 180–280 次 dispatch。
+- 管线仍在创建：开始时约 1,100 条在建，3.5 分钟后排空（运行 A，同构建同账簿：约 830 条，一分钟内排空）。
+- 显卡忙碌 6–20 %，而一帧 270 ms 里约 190 ms 是「游戏还没提交的时候」：那时游戏自己没给我们活。它在等什么，这些行没有显示。
 
-Cutscene audio ran on meanwhile while the picture stood still for seconds (for less time in
-the second run). The picture, both times: blown-out light and black patches, more broken
-than without the builder; milder in the second run.
-## The structures' sizes
+过场音频在照常播放，画面却停住若干秒（第二次运行停得更短）。两次的画面：过曝的光和黑斑，比不开 builder 更破；第二次轻一些。
 
-Of the copies of dynamic structures `VICTORY_BVH_TRACE` recorded, 175 of 2,972 (first run)
-and 63 of 2,967 (second) were of a structure whose compacted size it had seen arrive; it saw
-each size arrive one frame after it was asked (`0x0 -> 0x21300`). Whether the other copies
-used a stale size, or the trace does not tie them to their ask, is not settled by these runs.
+## 结构的大小
 
-## Shaders on 32-lane waves
+`VICTORY_BVH_TRACE` 记录到的动态结构副本中，第一次运行 2,972 个里有 175 个、第二次 2,967 个里有 63 个，其结构的压缩后大小是被看到到达过的；它看到每个大小在被询问之后一帧到达（`0x0 -> 0x21300`）。其余副本是用了陈旧的大小，还是追踪没把它们和那次询问对上，这两次运行没有定论。
 
-`victory shaders` with `VICTORY_HOST_WAVE=32`: 25,760 in the cache, 225 do not translate:
-198 containers without a vertex, pixel, compute or mesh program, 22 wave64 programs with no
-wave32 lowering, 5 with a descriptor read only as data. Two of the 22 were created in these
-runs (`6b82bc7d22016cb5`, `a10179ab7eda0dc3`, both compute).
+## 32 lane wave 上的着色器
 
-# What was learned on an RTX 5090 D (2026-11-28)
+`victory shaders` 配 `VICTORY_HOST_WAVE=32`：缓存里 25,760 个，225 个无法翻译：198 个不含顶点/像素/计算/mesh 程序的容器、22 个没有 wave32 降级方式的 wave64 程序、5 个把描述符只当数据读。这 22 个里有两个在这些运行中被创建（`6b82bc7d22016cb5`、`a10179ab7eda0dc3`，都是计算）。
 
-One PC: Ryzen 7 9800X3D (8 cores, 16 threads), 48 GB, RTX 5090 D 32 GB (driver 621.14),
-Windows 11 28000, NVMe SSD. Series X profile, 3840x2160 output, DLSS Balanced (Preset K),
-DLSS Frame Generation 4x (Streamline 2.14.16, NGX 310.9.16), release build at `a4d05e7`,
-25,758 shaders translated ahead (`victory shaders`) and 4,010 used pipelines warmed ahead
-(`victory warm --used`) on one shared `victory.exe` path so every run hits the same driver
-cache.
+# 在 RTX 5090 D 上学到的东西（2026-11-28）
 
-Three runs over the same outdoor stretch from the Jason's House post-first-mission save
-(discussion #573), restored from an identical snapshot before each start and driven by the
-same 120 s `VICTORY_KEYS_FILE` camera and walk sequence. Run A is unmodified `a4d05e7`;
-run B adds #666 (splitting `VIEW_SHAPES` out of `VIEWS`, 64-bit `FxHasher` maps and a
-read-check in `forget`); run C combines #548 (gating the `Counting` global allocator on
-`diagnostics`) with #542 (`VICTORY_CARD_AWAKE=0`). All 51 `VICTORY_*` switches are identical
-across A and B; only `VICTORY_CARD_AWAKE` differs in C.
+一台电脑：Ryzen 7 9800X3D（8 核 16 线程）、48 GB、RTX 5090 D 32 GB（驱动 621.14）、Windows 11 28000、NVMe SSD。Series X 档、3840x2160 输出、DLSS Balanced（Preset K）、DLSS 帧生成 4 倍（Streamline 2.14.16、NGX 310.9.16），release 构建在 `a4d05e7`，提前翻译了 25,758 个着色器（`victory shaders`）、提前预热了 4,010 条实际用到的管线（`victory warm --used`），都用同一个共享的 `victory.exe` 路径，好让每次运行命中同一个驱动缓存。
 
-Run A ran first while `host-pipelines.bin` grew from 17 KB to 35.5 MB; runs B and C loaded
-the saved 35.5-36.0 MB library at start. To keep first-run library saves out of the frame
-comparison, "clean" figures below skip the first 25 s and exclude every five-second line
-within 10 s of a library save or with GPU wait >= 1.0 ms (0 pipeline waits >= 50 ms in all
-three runs).
+从 Jason's House 第一个任务后的存档（讨论 #573）出发，跑同一段户外：每次启动前从同一份快照恢复，并由同一段 120 秒的 `VICTORY_KEYS_FILE` 相机与行走序列驱动。运行 A 是未改动的 `a4d05e7`；运行 B 加上 #666（把 `VIEW_SHAPES` 从 `VIEWS` 里拆出、64 位 `FxHasher` 映射、`forget` 里的读检查）；运行 C 组合 #548（把 `Counting` 全局分配器限制在 `diagnostics` 下）与 #542（`VICTORY_CARD_AWAKE=0`）。A 与 B 的 51 个 `VICTORY_*` 开关完全相同；C 只有 `VICTORY_CARD_AWAKE` 不同。
 
-## At 4K on a 32 GB card, the submitting thread and locks hold the frame
+运行 A 先跑，期间 `host-pipelines.bin` 从 17 KB 长到 35.5 MB；运行 B 和 C 启动时就加载那份 35.5–36.0 MB 的库。为了让首次运行的库保存不干扰帧对比，下面的「干净」数字跳过前 25 秒，并排除任何在库保存之后 10 秒内、或 GPU 等待 ≥ 1.0 ms 的五秒行（三次运行都没有 ≥ 50 ms 的管线等待）。
 
-In this 7,500-10,000 `draws/frame` outdoor stretch at 3840x2160, the card wait reported on
-the frame line stays at 0.0-0.2 ms in clean windows (`preparing` 35.9-38.9 ms, `copying
-back` 6.9-8.9 ms). In the warm tail (last 100 s of each run), the submitting thread averages
-47.6 ms a frame in A, 46.5 ms in B, and 42.8 ms in C:
+## 32 GB 卡上跑 4K：提交线程和锁攥住了这一帧
 
-| Submitting thread work (warm tail, per frame) | Run B (`a4d05e7` + #666) | Run C (`a4d05e7` + #548 + #542) |
+在这段 7,500–10,000 `draws/frame` 的 3840x2160 户外里，帧行报告显卡等待在干净窗口里保持 0.0–0.2 ms（`preparing` 35.9–38.9 ms，`copying back` 6.9–8.9 ms）。在温热尾巴里（每次运行最后 100 秒），提交线程每帧平均 47.6 ms（A）、46.5 ms（B）、42.8 ms（C）：
+
+| 提交线程的工作（温热尾巴，每帧） | 运行 B（`a4d05e7` + #666） | 运行 C（`a4d05e7` + #548 + #542） |
 |---|---|---|
-| Total in submissions | 46.5 ms | 42.8 ms |
-| Lists' steps (refreshes inside it) | 24.6 ms (16.7 ms) | 23.0 ms (15.0 ms) |
-| Planning steps done on the card | 7.8 ms | 6.7 ms |
-| Copies in the card's memory | 7.0 ms | 6.5 ms |
-| Asking the write watch | 4.7 ms | 4.2 ms |
-| Putting the title's bytes under flights' writes | 3.4 ms | 2.5 ms |
-| Sending the lists | 1.5 ms | 1.3 ms |
+| 提交里的总计 | 46.5 ms | 42.8 ms |
+| 列表的各步（其中刷新） | 24.6 ms（16.7 ms） | 23.0 ms（15.0 ms） |
+| 在显卡上完成的规划步骤 | 7.8 ms | 6.7 ms |
+| 显卡内存里的复制 | 7.0 ms | 6.5 ms |
+| 询问写监视 | 4.7 ms | 4.2 ms |
+| 把游戏字节放到飞行中写入之下 | 3.4 ms | 2.5 ms |
+| 发送列表 | 1.5 ms | 1.3 ms |
 
-Roughly 85-88 % of the refresh flushes (6,100-8,400 of 7,150-9,600 per frame) are logged as
-"known to copy nothing".
+大约 85–88 % 的刷新冲刷（每帧 7,150–9,600 次里的 6,100–8,400 次）被记为「已知什么都不会复制」。
 
-## What moved the outdoor frame (#666 and #548 + #542)
+## 什么推动了户外帧（#666 与 #548 + #542）
 
-| Clean metric (no library save within 10 s, GPU < 1.0 ms) | A (`a4d05e7`) | B (+ #666) | C (+ #548, #542) |
+| 干净指标（10 秒内无库保存、GPU < 1.0 ms） | A（`a4d05e7`） | B（+ #666） | C（+ #548、#542） |
 |---|---|---|---|
-| All clean ticks (avg 7,513 / 7,517 / 7,651 draws) | 20.15 fps / 51.1 ms (med 18.60) | 21.78 fps / 47.7 ms (med 19.70) | 22.07 fps / 46.8 ms (med 21.45) |
-| Heavy `draws >= 9,000` (avg 9,642 / 9,542 / 9,539) | 18.16 fps / 55.3 ms (max 62.6) | 19.06 fps / 52.5 ms (max 57.4) | 18.93 fps / 53.1 ms (max 57.8) |
-| Medium-heavy `7,000-8,999` draws | 17.60 fps / 56.9 ms | 18.77 fps / 53.4 ms | 21.39 fps / 46.8 ms |
-| `the views' lock` wait (warm last 100 s) | 38.3 ms / 5 s (max 96) | 18.4 ms / 5 s (max 83) | 29.9 ms / 5 s (max 92) |
-| DLSS FG 4x output (warm run average) | 72.3 fps | 80.4 fps | 86.7 fps |
+| 所有干净 tick（平均 7,513 / 7,517 / 7,651 次绘制） | 20.15 fps / 51.1 ms（中位 18.60） | 21.78 fps / 47.7 ms（中位 19.70） | 22.07 fps / 46.8 ms（中位 21.45） |
+| 重载 `draws >= 9,000`（平均 9,642 / 9,542 / 9,539） | 18.16 fps / 55.3 ms（最大 62.6） | 19.06 fps / 52.5 ms（最大 57.4） | 18.93 fps / 53.1 ms（最大 57.8） |
+| 中等重载 `7,000–8,999` 次绘制 | 17.60 fps / 56.9 ms | 18.77 fps / 53.4 ms | 21.39 fps / 46.8 ms |
+| `the views' lock` 等待（温热最后 100 秒） | 38.3 ms / 5 s（最大 96） | 18.4 ms / 5 s（最大 83） | 29.9 ms / 5 s（最大 92） |
+| DLSS FG 4 倍输出（温热运行平均） | 72.3 fps | 80.4 fps | 86.7 fps |
 
-The two changes hit different bottlenecks. In B, splitting `VIEW_SHAPES` and switching
-`VIEWS` maps from `BTreeMap` to 64-bit `FxHasher` halves `the views' lock` wait (-52 % in the
-warm tail, -51 % over the full run) and gives the largest drop in the heaviest `9,000+`
-bucket (-2.8 ms). In C, removing the unconditional `Counting` global allocator from release
-builds (#548, paired with `VICTORY_CARD_AWAKE=0`) cuts submitting-thread work by 4.8 ms a
-frame (-10.1 %) while leaving `the views' lock` at 29.9 ms / 5 s — confirming the lock
-reduction in B is independent of library warmth and that B and C are complementary.
+两处改动打的是不同的瓶颈。在 B 里，拆出 `VIEW_SHAPES` 并把 `VIEWS` 的映射从 `BTreeMap` 换成 64 位 `FxHasher`，把 `the views' lock` 的等待减半（温热尾巴 −52 %，整次运行 −51 %），并在最重的 `9,000+` 桶里给出最大降幅（−2.8 ms）。在 C 里，从 release 构建里去掉无条件的 `Counting` 全局分配器（#548，配 `VICTORY_CARD_AWAKE=0`）把提交线程的工作每帧砍掉 4.8 ms（−10.1 %），而 `the views' lock` 仍在 29.9 ms / 5 s——证实 B 里的锁改善与库是否温热无关，且 B 与 C 是互补的。
 
-## The biggest lock left: the texture queue
+## 剩下最大的锁：贴图队列
 
-In the same outdoor runs, `the texture queue's lock` (`TextureQueue` in
-`crates/victory-gpu/src/descriptor/host.rs`) dwarfs `the views' lock` by 6-10x:
+在同一批户外运行里，`the texture queue's lock`（`crates/victory-gpu/src/descriptor/host.rs` 里的 `TextureQueue`）比 `the views' lock` 大 6–10 倍：
 
-- Warm tail average wait: **226.4 ms / 5 s** in run B (73.0 ms pass + 153.4 ms other
-  threads, peak **666 ms**) and **277.6 ms / 5 s** in run C (75.3 ms pass + 202.3 ms other
-  threads, peak **593 ms**).
-- In busy five-second windows, the lock is taken **34,000-78,591 times** (up to 63,666
-  `noting a slot's record` calls even with `QueueMarks` skipping ~2.0 million no-op calls).
-- Most of the wait (up to 286 ms of 365 ms in a single 5 s window) is recording threads
-  piling up behind `due_and_census`, which holds the `Mutex` for **51-70 ms / 5 s** (~200
-  calls) scanning `BTreeMap<u32, Waiting>`. Replacing `BTreeMap` with a contiguous dense
-  array and `O(1)` index (and separating the cold 40-byte `Checked` tuple from the hot scan
-  fields) is an uncontested next target.
+- 温热尾巴平均等待：运行 B **226.4 ms / 5 s**（73.0 ms 通过 + 153.4 ms 其他线程，峰值 **666 ms**），运行 C **277.6 ms / 5 s**（75.3 ms 通过 + 202.3 ms 其他线程，峰值 **593 ms**）。
+- 在忙碌的五秒窗口里，这把锁被取 **34,000–78,591 次**（即便 `QueueMarks` 跳过了约 200 万次空操作调用，仍有最多 63,666 次 `noting a slot's record`）。
+- 大部分等待（单个五秒窗口 365 ms 里最多 286 ms）是记录线程堆在 `due_and_census` 后面，而它扫 `BTreeMap<u32, Waiting>` 时持锁 **51–70 ms / 5 s**（约 200 次调用）。把 `BTreeMap` 换成连续的稠密数组加 `O(1)` 索引（并把冷的 40 字节 `Checked` 元组与热扫描字段分开）是下一个无争议的目标。
 
-## Shaders on 32-lane waves (`a4d05e7`)
+## 32 lane wave 上的着色器（`a4d05e7`）
 
-`victory shaders` with `VICTORY_EARLY_DEPTH=1` on RTX 5090 D (`Wave32`): 25,758 in the
-cache, 227 do not translate (198 non-graphics/compute containers, 24 wave64 programs with no
-wave32 lowering, 5 with a descriptor read only as data), finished in 155 s on the 9800X3D.
-`victory warm --used --jobs 8` compiled 4,010 used pipelines in 567 s (0 crashes, 6 without
-a host pipeline; median 202 ms, p90 2,977 ms, p99 10,764 ms, max 19,421 ms).
+在 RTX 5090 D 上配 `VICTORY_EARLY_DEPTH=1` 跑 `victory shaders`（Wave32）：缓存里 25,758 个，227 个无法翻译（198 个非图形/计算容器、24 个没有 wave32 降级方式的 wave64 程序、5 个把描述符只当数据读），在 9800X3D 上 155 秒完成。`victory warm --used --jobs 8` 用 567 秒编译了 4,010 条实际用到的管线（0 次崩溃，6 条没有宿主管线；中位数 202 ms，p90 2,977 ms，p99 10,764 ms，最大 19,421 ms）。
 
-# Clipping GPU-read-only sub-ranges from shader UAV writes (2026-11-28)
+# 从着色器 UAV 写声明中裁掉 GPU 只读子区间（2026-11-28）
 
-## Cause of the 174 MB heap read-after-write waits
+## 174 MB 堆读后写等待的成因
 
-On the console, a title can reserve one virtual placeholder (`MEM_RESERVE_PLACEHOLDER`),
-split it with `VirtualFree(..., MEM_PRESERVE_PLACEHOLDER)`, replace each sub-range with
-`XMemVirtualAlloc(..., MEM_REPLACE_PLACEHOLDER, protect)` carrying distinct Xbox GDK
-`PAGE_GRAPHICS_*` protection bits, and then place a single large buffer and raw UAV across
-adjacent regions of mixed GPU protection.
+在主机上，游戏可以预留一块虚拟占位（`MEM_RESERVE_PLACEHOLDER`），用 `VirtualFree(..., MEM_PRESERVE_PLACEHOLDER)` 切分它，用 `XMemVirtualAlloc(..., MEM_REPLACE_PLACEHOLDER, protect)` 为每个子区间填入不同的 Xbox GDK `PAGE_GRAPHICS_*` 保护位，然后在一个跨越相邻、混合 GPU 保护的区域内放置一整个大缓冲和裸 UAV。
 
-In particular, the 174 MiB (`0xae00000`) heap noted above spans a 27 MiB (`0x1b00000`)
-prefix allocated with `PAGE_GRAPHICS_EXECUTE_READ` (a CPU-written constant/upload ring)
-followed by 147 MiB (`0x9300000`) allocated with `PAGE_GRAPHICS_READWRITE`. Previously,
-`XMemVirtualAlloc` returned early on `MEM_REPLACE_PLACEHOLDER` without recording GPU
-protection bits, so binding a raw UAV over all 174 MiB declared the read-only 27 MiB prefix
-as shader-writable. Every CPU upload-buffer fill reading from that prefix then either
-stalled waiting for in-flight submissions or was diverted into `card_steps` (~4,000-7,500
-fills/frame).
+具体来说，上面提到的那个 174 MiB（`0xae00000`）堆包含一个 27 MiB（`0x1b00000`）前缀——用 `PAGE_GRAPHICS_EXECUTE_READ` 分配（CPU 写入的常量/上传环）——后面跟着 147 MiB（`0x9300000`），用 `PAGE_GRAPHICS_READWRITE` 分配。此前 `XMemVirtualAlloc` 在 `MEM_REPLACE_PLACEHOLDER` 上提前返回，没有记录 GPU 保护位，于是在全部 174 MiB 上绑一个裸 UAV 就把只读的 27 MiB 前缀声明成了着色器可写。之后每次从该前缀读取的 CPU 上传缓冲填充，要么卡住等飞行中的提交，要么被转进 `card_steps`（每帧约 4,000–7,500 次填充）。
 
-Tracking `PAGE_GRAPHICS_READONLY`, `PAGE_GRAPHICS_EXECUTE`, and
-`PAGE_GRAPHICS_EXECUTE_READ` (without `PAGE_GRAPHICS_READWRITE` /
-`PAGE_GRAPHICS_EXECUTE_READWRITE`, and excluding `PAGE_GRAPHICS_NOACCESS`, which is passed
-on empty placeholder reservations) in `xmem.rs` and subtracting those intervals in
-`Shadow::shader_writes` (`VICTORY_GPU_RO_SKIP`, on by default; `VICTORY_GPU_RO_SKIP=0`
-disables) clips only the 27 MiB read-only prefix while leaving the 147 MiB writable suffix
-and explicit `CopyBufferRegion` destinations (`Shadow::gpu_writes`) untouched.
+在 `xmem.rs` 里跟踪 `PAGE_GRAPHICS_READONLY`、`PAGE_GRAPHICS_EXECUTE` 和 `PAGE_GRAPHICS_EXECUTE_READ`（不含 `PAGE_GRAPHICS_READWRITE` / `PAGE_GRAPHICS_EXECUTE_READWRITE`，也排除 `PAGE_GRAPHICS_NOACCESS`——它被传在空的占位预留上），并在 `Shadow::shader_writes` 里减去这些区间（`VICTORY_GPU_RO_SKIP`，默认开；`VICTORY_GPU_RO_SKIP=0` 关闭），就只裁掉那 27 MiB 只读前缀，保留 147 MiB 可写后缀和显式 `CopyBufferRegion` 目标（`Shadow::gpu_writes`）不动。
 
-## Verification and RTX 3080 A/B measurements
+## 验证与 RTX 3080 上的 A/B 测量
 
-One PC: Windows 11, NVIDIA GeForce RTX 3080 10 GB (driver 621.14), Series X profile,
-2560x1440 output, release build, warm shader/pipeline cache (`0` pipelines compiling),
-frame generation off, identical scripted startup/cutscene/world sequence (115-120 s per
-run).
+一台电脑：Windows 11、NVIDIA GeForce RTX 3080 10 GB（驱动 621.14）、Series X 档、2560x1440 输出、release 构建、着色器/管线缓存温热（0 条管线在编译）、关帧生成、完全相同的脚本化启动/过场/世界序列（每次 115–120 秒）。
 
-- **Verification (`VICTORY_GPU_RO_CHECK=1`, diagnostics build):** leaves full UAV ranges
-  declared and checks every flagged 64 KiB piece in `CardPlan::check_gpu_ro` against
-  recorded GPU-read-only ranges. **0 warnings** across boot, menu, cutscene, and gameplay
-  (~320 compare passes/frame).
+- **验证（`VICTORY_GPU_RO_CHECK=1`，诊断构建）：** 保留完整的 UAV 区间声明，并在 `CardPlan::check_gpu_ro` 里把每个被标记的 64 KiB 片段与记录下来的 GPU 只读区间比对。开机、菜单、过场、游玩全程 **0 条警告**（每帧约 320 次比较 pass）。
 
-### DLSS Performance (2560x1440 output, 1280x720 internal — CPU/submission-bound)
+### DLSS Performance（2560x1440 输出，1280x720 内部——受 CPU/提交限制）
 
-| Metric (3D world & cutscene) | `VICTORY_GPU_RO_SKIP=0` | `VICTORY_GPU_RO_SKIP=1` | Change |
+| 指标（3D 世界与过场） | `VICTORY_GPU_RO_SKIP=0` | `VICTORY_GPU_RO_SKIP=1` | 变化 |
 |---|---:|---:|---:|
-| Median FPS | 20.80 | 24.15 | +16.1 % |
-| Median frame time | 48.00 ms | 41.45 ms | -6.55 ms |
-| Steady gameplay (~5,050 draws/frame) | 21.7 fps (46.0 ms) | 24.6-25.2 fps (39.8-40.6 ms) | +15-16 % |
-| Total DLSS frames rendered (115 s) | 1,547 | 1,828 | +18.2 % |
-| Submit-thread `preparing` (median / late) | 44.30 / 49.0 ms | 40.00 / 35.5 ms | -4.3 to -13.5 ms |
-| `waiting for flights` (median / gameplay) | 2.90 / 8.6 ms | 0.90 / 0.4-0.6 ms | -69 % to -94 % |
-| `planning card_steps` (median) | 3.10 ms | 1.60 ms | -48.4 % |
-| `card_steps` fills/frame (median) | 3,986 | 1,023 | -74.3 % |
-| `merge_under_writes` (median) | 2.30 ms | 1.50 ms | -34.8 % |
-| Card upload ranges/frame (median) | 16,383 | 4,855 | -70.4 % |
-| Card pieces compared/frame (median) | 6,421 | 5,555 | -13.5 % |
-| GPU-read-only UAV bytes clipped (median) | 0.0 MB/frame | 206.4 MB/frame | — |
+| FPS 中位数 | 20.80 | 24.15 | +16.1 % |
+| 帧时间中位数 | 48.00 ms | 41.45 ms | −6.55 ms |
+| 稳定游玩（约 5,050 次绘制/帧） | 21.7 fps（46.0 ms） | 24.6–25.2 fps（39.8–40.6 ms） | +15–16 % |
+| DLSS 渲染总帧数（115 秒） | 1,547 | 1,828 | +18.2 % |
+| 提交线程 `preparing`（中位 / 后段） | 44.30 / 49.0 ms | 40.00 / 35.5 ms | −4.3 至 −13.5 ms |
+| `waiting for flights`（中位 / 游玩） | 2.90 / 8.6 ms | 0.90 / 0.4–0.6 ms | −69 % 至 −94 % |
+| `planning card_steps`（中位） | 3.10 ms | 1.60 ms | −48.4 % |
+| `card_steps` 填充/帧（中位） | 3,986 | 1,023 | −74.3 % |
+| `merge_under_writes`（中位） | 2.30 ms | 1.50 ms | −34.8 % |
+| 显卡上传区间/帧（中位） | 16,383 | 4,855 | −70.4 % |
+| 比较的显卡片段/帧（中位） | 6,421 | 5,555 | −13.5 % |
+| 裁掉的 GPU 只读 UAV 字节（中位） | 0.0 MB/帧 | 206.4 MB/帧 | — |
 
-### Native 2560x1440 (`--dlss off` — heavily GPU-bound in 5,000-draw scenes)
+### 原生 2560x1440（`--dlss off`——在 5,000 绘制的场景里严重受显卡限制）
 
-| Metric (3D world & cutscene) | `VICTORY_GPU_RO_SKIP=0` | `VICTORY_GPU_RO_SKIP=1` | Change |
+| 指标（3D 世界与过场） | `VICTORY_GPU_RO_SKIP=0` | `VICTORY_GPU_RO_SKIP=1` | 变化 |
 |---|---:|---:|---:|
-| Median FPS | 13.70 | 14.50 | +5.8 % |
-| Submit-thread `preparing` (median) | 75.60 ms | 65.00 ms | -10.60 ms (-14.0 %) |
-| `waiting for flights` (median) | 35.70 ms | 20.50 ms | -15.20 ms (-42.6 %) |
-| `planning card_steps` (median) | 4.50 ms | 2.40 ms | -46.7 % |
-| `card_steps` fills/frame (median) | 6,499 | 1,510 | -76.8 % |
-| Card upload ranges/frame (median) | 3,462 | 656 | -81.0 % |
+| FPS 中位数 | 13.70 | 14.50 | +5.8 % |
+| 提交线程 `preparing`（中位） | 75.60 ms | 65.00 ms | −10.60 ms（−14.0 %） |
+| `waiting for flights`（中位） | 35.70 ms | 20.50 ms | −15.20 ms（−42.6 %） |
+| `planning card_steps`（中位） | 4.50 ms | 2.40 ms | −46.7 % |
+| `card_steps` 填充/帧（中位） | 6,499 | 1,510 | −76.8 % |
+| 显卡上传区间/帧（中位） | 3,462 | 656 | −81.0 % |
 
-- **Window and taskbar icon** (`VICTORY_ICON`; on by default, `0`: off). At the first top-level
-  window a worker thread reads the logo files the user's own `MicrosoftGame.config` names in
-  `ShellVisuals`, scales them with WIC to the DPI-correct big and small icon sizes and posts
-  `WM_SETICON`. `VICTORY_ICON=<file.ico|file.png>` uses that file instead. Nothing of the
-  title is stored in the repository. Not yet checked in a run (title bar, Alt+Tab, taskbar).
+- **窗口与任务栏图标**（`VICTORY_ICON`；默认开，`0` 关闭）。在第一个顶层窗口出现时，一个工作线程读取用户自己的 `MicrosoftGame.config` 在 `ShellVisuals` 里指名的图标文件，用 WIC 缩放到 DPI 正确的大/小图标尺寸，并投递 `WM_SETICON`。`VICTORY_ICON=<文件.ico|文件.png>` 改用该文件。仓库里不存放游戏的任何东西。尚未在实际运行中检查（标题栏、Alt+Tab、任务栏）。
 
-- **Title bar follows the system theme** (`VICTORY_DARK_TITLE`: unset/`auto` follows the apps
-  setting, `1` always dark, `0` off). Sets `DWMWA_USE_IMMERSIVE_DARK_MODE` at the first top-level
-  window and again on a live theme switch. Not yet checked in a run.
+- **标题栏跟随系统主题**（`VICTORY_DARK_TITLE`：不设/`auto` 跟随应用设置，`1` 始终深色，`0` 关闭）。在第一个顶层窗口时设置 `DWMWA_USE_IMMERSIVE_DARK_MODE`，实时切换主题时再设一次。尚未在实际运行中检查。
 
-## Warm once per translator (VICTORY_WARM_SHARED=1, off by default)
+## 每个翻译器只预热一次（VICTORY_WARM_SHARED=1，默认关）
 
-Every new worktree re-warmed ~4,250 used pipelines (about 6.5 min) because the warm mark hashed the running victory.exe path. With VICTORY_WARM_SHARED=1, `warm --used` also stores what it makes in host-pipelines.bin, marks each pipeline done only after a save that holds it, and the mark leaves the program path out (translator, driver, samplers, card only). A second worktree on the same cache folder with the same translator then finds every mark and the library and makes nothing. Not measured yet.
+每个新工作树都会重新预热约 4,250 条实际用到的管线（约 6.5 分钟），因为预热标记把运行中的 victory.exe 路径也算了进去。开了 `VICTORY_WARM_SHARED=1`，`warm --used` 也会把它建的东西存进 `host-pipelines.bin`，只有包含该管线的保存完成之后才把它标记为已完成，并且标记里不再包含程序路径（只含翻译器、驱动、采样器、显卡）。同一缓存文件夹上、同一翻译器的第二个工作树于是能找到所有标记和库，什么都不用建。尚未测量。
+
+---
+
+**QQ 交流群：913918345**
